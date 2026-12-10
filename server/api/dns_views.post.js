@@ -107,7 +107,7 @@ export default defineEventHandler(async (event) => {
 		if (action === 'list') {
 			return await cfCommand({
 				apiKey: request.apiKey,
-				command: 'dns settings account views list',
+				command: 'dns views list',
 				account: accountId,
 				flags,
 				cacheTtl: LIST_CACHE_TTL_MS,
@@ -117,12 +117,12 @@ export default defineEventHandler(async (event) => {
 
 		const created = await cfCommand({
 			apiKey: request.apiKey,
-			command: 'dns settings account views create',
+			command: 'dns views create',
 			account: accountId,
 			body: view
 		})
 		if (created?.success) {
-			const path = await cfCommandPath('dns settings account views list', { account: accountId })
+			const path = await cfCommandPath('dns views list', { account: accountId })
 			invalidateCfCache({ apiKey: request.apiKey, paths: [path] })
 		}
 		return created

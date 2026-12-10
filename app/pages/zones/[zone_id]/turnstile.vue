@@ -725,7 +725,7 @@ const payload = computed(() => {
 		domains: [...form.domains],
 		mode: form.mode,
 		clearance_level: form.clearance_level,
-		region: form.region
+		...(!editing.value && { region: form.region })
 	}
 	for (const key of ENTERPRISE_SWITCHES) {
 		if (editing.value || form[key] !== false) body[key] = form[key]

@@ -778,7 +778,7 @@ const loadZsks = async () => {
 	zsksError.value = ''
 	try {
 		const response = await exec(
-			'dns dnssec list zsks',
+			'dns dnssec zsks list',
 			{ zone: id },
 			{ fallback: 'Cloudflare didn’t return the zone signing keys' }
 		)

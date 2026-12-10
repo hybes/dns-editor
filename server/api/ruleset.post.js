@@ -16,9 +16,9 @@ export default defineEventHandler(async (event) => {
 
 		return await cfCommand({
 			apiKey: body.apiKey,
-			command: 'rulesets account-rulesets get',
+			command: 'rulesets get',
 			zone: zoneId,
-			args: { 'ruleset-id': rulesetId }
+			args: { id: rulesetId }
 		})
 	} catch (error) {
 		if (error?.statusCode) throw error

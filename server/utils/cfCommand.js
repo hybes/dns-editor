@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from 'node:util'
+import Ajv from 'ajv'
 import { createError } from 'h3'
 import { findCfCommand, findLocalCommand } from './cfCatalogue'
 import { cfFetch, cfFetchMultipart, cfFetchRaw } from './cfFetch'
+import { acceptsEmptyCfQuery } from '../../shared/utils/cloudflare'
 import { isCloudflareId } from './ids'
 
 // Runs Cloudflare API operations by their cf command name ('dns records list'), building the
@@ -19,6 +22,8 @@ import { isCloudflareId } from './ids'
 //   body     the raw request body, like cf's --body; it replaces any body flags. Commands that
 //            take bytes (octet-stream) also accept a Buffer
 //   files    multipart file fields by name: { file: { name, text } } or { name, base64 }
+
+const bodyValidator = new Ajv({ ownProperties: true })
 
 const API_BASE = 'https://api.cloudflare.com/client/v4'
 const ZONE_LOOKUP_TTL_MS = 60_000
@@ -76,14 +81,35 @@ const typed = (input, value, label) => {
 
 const convertOne = (input, value) => {
 	const label = flagLabel(input)
-	if (input.format === 'objects') {
-		const list = typeof value === 'string' ? parseJson(value, label) : value
-		if (!Array.isArray(list) || list.some((item) => !item || typeof item !== 'object')) {
-			throw badRequest(`${label} must be a JSON array of objects`)
+	if (input.format === 'scalar') {
+		let scalar = value
+		if (typeof value === 'string') {
+			try {
+				scalar = JSON.parse(value)
+			} catch {
+				return value
+			}
 		}
-		return list
+		if (scalar === null || typeof scalar === 'object')
+			throw badRequest(`${label} must be text, a number or true or false`)
+		return scalar
 	}
-	if (input.format === 'json') return typeof value === 'string' ? parseJson(value, label) : value
+	if (input.format) {
+		const parsed = typeof value === 'string' ? parseJson(value, label) : value
+		if (input.format === 'map' && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+			throw badRequest(`${label} must be a JSON object`)
+		}
+		if (input.format === 'objects' || input.format === 'arrays') {
+			if (parsed === null && input.nullable) return null
+			const accepts =
+				input.format === 'arrays'
+					? Array.isArray
+					: (item) => item && typeof item === 'object' && !Array.isArray(item)
+			if (!Array.isArray(parsed) || !parsed.every(accepts))
+				throw badRequest(`${label} must be a JSON array of ${input.format}`)
+		}
+		return parsed
+	}
 	const converted = typed(input, value, label)
 	if (input.enum?.length && !input.enum.some((choice) => String(choice) === String(converted))) {
 		throw badRequest(`${label} must be one of: ${input.enum.join(', ')}`)
@@ -93,7 +119,7 @@ const convertOne = (input, value) => {
 
 const convert = (input, value) => {
 	if (!input.array) {
-		if (Array.isArray(value) && input.format !== 'objects' && input.format !== 'json') {
+		if (Array.isArray(value) && !input.format) {
 			throw badRequest(`${flagLabel(input)} takes one value`)
 		}
 		return convertOne(input, value)
@@ -263,6 +289,12 @@ export async function buildCfRequest(
 	{ apiKey, zone, account, accountOfZone, target, args, flags, body, files } = {}
 ) {
 	const values = { ...(flags || {}), ...(args || {}) }
+	if (
+		command.command === 'workers delete' &&
+		(flags?.['delete-containers'] === true || flags?.['delete-containers'] === 'true')
+	) {
+		throw badRequest('Use cf workers delete --delete-containers in a terminal to remove associated Containers.')
+	}
 	const rawBody = isSet(body) ? body : undefined
 
 	const onZone = actsOnZone(command, { zone, target })
@@ -279,12 +311,22 @@ export async function buildCfRequest(
 	const queryEntries = []
 	const headers = {}
 	const formFields = []
-	let bodyValue = command.bodyKind === 'json' ? {} : undefined
+	let bodyValue =
+		typeof rawBody === 'string' && command.bodyKind === 'json'
+			? parseJson(rawBody, 'The request body')
+			: (rawBody ?? {})
+	const model = command.modelInput && values['model-name']
+	if (model) {
+		if (rawBody === undefined) throw badRequest('Enter the model input as JSON.')
+		bodyValue = { input: bodyValue }
+	} else if (command.modelInput && (!bodyValue?.model || !Object.hasOwn(bodyValue, 'input'))) {
+		throw badRequest('Choose a model and enter its input as JSON.')
+	}
 	let bodyFlagsUsed = false
 
 	for (const input of inputsOf(command)) {
 		const raw = values[input.name]
-		if (!given(input.name)) {
+		if (!given(input.name) && !(raw === '' && acceptsEmptyCfQuery(input))) {
 			// cf checks required body fields only when --body isn't given.
 			const needed = input.required && !(input.in === 'body' && rawBody !== undefined)
 			if (needed) {
@@ -300,8 +342,16 @@ export async function buildCfRequest(
 		if (input.in === 'path') pathParams[input.key] = value
 		else if (input.in === 'query') queryEntries.push([input.key, value])
 		else if (input.in === 'header') headers[input.key] = headerValue(input, value)
-		else if (input.in === 'form') formFields.push([input.key, value])
-		else if (input.in === 'body' && rawBody === undefined) {
+		else if (input.in === 'form') formFields.push({ key: input.key, flag: input.name, value })
+		else if (input.in === 'body' && (rawBody === undefined || input.positional)) {
+			if (rawBody !== undefined) {
+				const [field] = input.key
+				if (!bodyValue || typeof bodyValue !== 'object' || Array.isArray(bodyValue))
+					throw badRequest('The request body must be a JSON object when combined with arguments')
+				if (Object.hasOwn(bodyValue, field) && !isDeepStrictEqual(bodyValue[field], value))
+					throw badRequest(`${flagLabel(input)} conflicts with ${field} in the request body`)
+				bodyValue = { ...bodyValue }
+			}
 			bodyFlagsUsed = true
 			if (input.key.length) setNested(bodyValue, input.key, value)
 			else bodyValue = value
@@ -309,40 +359,70 @@ export async function buildCfRequest(
 	}
 
 	const payload = {}
-	if (command.bodyKind === 'json') {
+	let bodyKind = command.multipartFlag && given(command.multipartFlag) ? 'multipart' : command.bodyKind
+	if (bodyKind === 'json') {
 		if (rawBody !== undefined) {
-			payload.body = typeof rawBody === 'string' ? parseJson(rawBody, 'The request body') : rawBody
-		} else if (bodyFlagsUsed || command.flags.some((flag) => flag.in === 'body')) {
+			if (command.maxBodyItems && Array.isArray(bodyValue) && bodyValue.length > command.maxBodyItems)
+				throw badRequest(`The request body takes at most ${command.maxBodyItems} items`)
+			for (const flag of command.flags.filter((item) => item.required && item.format === 'map')) {
+				const map = flag.key.reduce((parent, key) => parent?.[key], bodyValue)
+				if (!map || typeof map !== 'object' || Array.isArray(map))
+					throw badRequest(`The request body must include a JSON object at ${flag.key.join('.')}`)
+			}
+			payload.body = bodyValue
+		} else if (bodyFlagsUsed || inputsOf(command).some((input) => input.in === 'body')) {
+			for (const { path, schema } of command.bodyUnions || []) {
+				const value = path.reduce((parent, key) => parent?.[key], bodyValue)
+				if (value !== undefined && !bodyValidator.validate(schema, value))
+					throw badRequest(`The options for ${path.join('.')} do not match an allowed combination`)
+			}
 			// cf sends the flags it was given, even none, when the command has body flags.
 			payload.body = bodyValue
 		} else {
 			throw badRequest('This command needs a request body. Enter it as JSON.')
 		}
-	} else if (command.bodyKind === 'multipart') {
-		const fileFields = (command.form || []).filter((field) => field.file)
-		const provided = fileFields.filter((field) => files?.[field.field] !== undefined)
-		if (!provided.length && rawBody === undefined && !formFields.length) {
-			throw badRequest('This command needs a file. Choose one or paste its contents.')
-		}
+	} else if (bodyKind === 'multipart') {
 		const form = new FormData()
-		for (const field of fileFields) {
-			const file = files?.[field.field] ?? (field.field === 'file' ? rawBody : undefined)
-			if (file === undefined) continue
-			form.append(field.field, readFile(field.field, file), file?.name || field.field)
+		const preview = {}
+		for (const { field, key, array } of command.form || []) {
+			const selected = files?.[field]
+			if (selected === undefined) {
+				if (field === 'file' && rawBody !== undefined) {
+					form.append(key, String(rawBody))
+					preview.body = rawBody
+				}
+				continue
+			}
+			const list = array && Array.isArray(selected) ? selected : [selected]
+			const names = []
+			for (const file of list) {
+				const name = file?.name || field
+				form.append(key, readFile(field, file), name)
+				names.push(name)
+			}
+			preview[field] = array ? names : names[0]
 		}
-		for (const [key, value] of formFields) {
+		for (const { key, flag, value } of formFields) {
 			form.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value))
+			preview[flag] = value
 		}
-		payload.form = form
-		payload.formPreview = {
-			...Object.fromEntries(formFields),
-			...Object.fromEntries(provided.map((field) => [field.field, files[field.field]?.name || '(file)']))
+		if (!Object.keys(preview).length) throw badRequest('This command needs a file or form fields.')
+		if (command.jsonFormFlag && given(command.jsonFormFlag) && !files?.file && rawBody === undefined) {
+			bodyKind = 'json'
+			payload.body = Object.fromEntries(formFields.map(({ key, value }) => [key, value]))
+		} else {
+			payload.form = form
+			payload.formPreview = preview
 		}
-	} else if (command.bodyKind === 'octet-stream') {
-		if (rawBody === undefined) throw badRequest('This command needs a request body.')
-		// Bytes, such as a file for `r2 objects put`, go as they are.
-		payload.rawBody =
-			typeof rawBody === 'string' || rawBody instanceof Uint8Array ? rawBody : JSON.stringify(rawBody)
+	} else if (bodyKind === 'octet-stream') {
+		if (command.form && files?.file !== undefined) {
+			payload.rawBody = new Uint8Array(await readFile('file', files.file).arrayBuffer())
+			payload.formPreview = { file: files.file.name || 'file' }
+		} else {
+			if (rawBody === undefined) throw badRequest('This command needs a request body.')
+			payload.rawBody =
+				typeof rawBody === 'string' || rawBody instanceof Uint8Array ? rawBody : JSON.stringify(rawBody)
+		}
 		payload.contentType = command.contentType || 'application/octet-stream'
 	}
 
@@ -356,12 +436,21 @@ export async function buildCfRequest(
 		query: encodeQuery(queryEntries),
 		queryValues: Object.fromEntries(queryEntries),
 		headers,
-		bodyKind: command.bodyKind,
+		bodyKind,
 		zoneId,
 		accountId,
 		pathParams,
 		...payload
 	}
+}
+
+// Redact the same body paths as cf, including fields inside array items. The request
+// passed to the transport still contains the original values.
+const redactPath = (value, [key, ...rest]) => {
+	if (!value || typeof value !== 'object') return value
+	if (Array.isArray(value)) return value.map((item) => redactPath(item, [key, ...rest]))
+	if (!Object.hasOwn(value, key)) return value
+	return { ...value, [key]: rest.length ? redactPath(value[key], rest) : '<redacted>' }
 }
 
 // cf's --dry-run output for a built request.
@@ -379,9 +468,10 @@ export function describeCfRequest(command, request) {
 		bodyKind: request.bodyKind
 	}
 	if (Object.keys(request.headers).length) description.headers = request.headers
-	if (request.body !== undefined) description.body = request.body
-	if (request.formPreview) description.body = request.formPreview
+	if (request.body !== undefined)
+		description.body = (command.sensitiveBodyPaths || []).reduce(redactPath, request.body)
 	if (request.rawBody !== undefined) description.body = request.rawBody
+	if (request.formPreview) description.body = request.formPreview
 	return description
 }
 

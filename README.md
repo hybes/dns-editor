@@ -1,6 +1,6 @@
 # DNS Manager
 
-A self-hosted Cloudflare DNS control centre built with Nuxt 4 and Nuxt UI. It provides a focused interface for browsing zones, creating and editing DNS records, managing imports and exports, and accessing supported Cloudflare security tools. Every Cloudflare API call goes through the command catalogue of [cf](https://github.com/cloudflare/cf), Cloudflare's CLI, and a **Console** runs any of cf's 2,889 API commands from the browser.
+A self-hosted Cloudflare DNS control centre built with Nuxt 4 and Nuxt UI. It provides a focused interface for browsing zones, creating and editing DNS records, managing imports and exports, and accessing supported Cloudflare security tools. The **Console** exposes the 3,020 API commands in [Cloudflare CLI 1.0](https://developers.cloudflare.com/changelog/post/2026-12-08-general-availability/). The zone and account pages use the same catalogue.
 
 ## Requirements
 
@@ -8,7 +8,7 @@ A self-hosted Cloudflare DNS control centre built with Nuxt 4 and Nuxt UI. It pr
 - npm 11+
 - A Cloudflare API token with access to the accounts, zones, and features you intend to manage
 - `OPENAI_API_KEY` only when using the optional AI DNS editor
-- Git, only to move to a newer cf release (`npm run cf:sync`)
+- For catalogue maintenance, Git and a Node version supported by cf 1.0 (22.23+, 24.22+ or 26.12+ on those release lines)
 
 People sign in with a DNS Manager account (a username and password). Each account adds its own Cloudflare API tokens, called connections, which the server stores in a SQLite database, encrypted with AES-256-GCM, and never sends back to the browser. Passwords are stored as scrypt hashes, and sessions are HttpOnly cookies. Anyone who can reach the site can create an account, and each account only sees the connections it adds. Self-host the app in an environment you trust.
 
@@ -71,16 +71,18 @@ Your connection makes the Cloudflare requests for a shared domain, and its token
 
 The server calls Cloudflare by cf command name, such as `dns records list` or `zones settings edit`, rather than by hand-written API paths. [`server/cf/catalogue.json`](server/cf/catalogue.json) lists every API command in the cf release it was built from, with each command's method, path, arguments and flags, and where each flag goes in the request: the query string, a header, or a field in the JSON body. [`server/utils/cfCommand.js`](server/utils/cfCommand.js) turns a command and its values into the same request cf would send, with the same checks: required arguments, choices, numbers and true/false values, and flags that can't be combined. The exceptions are DNS analytics and R2 metrics, which use Cloudflare's GraphQL API; cf has no command for them. R2 object keys keep their slashes in the path (`docs/report.pdf`), as Cloudflare's API spec requires, where cf itself encodes them as `%2F`.
 
-cf itself isn't installed or run. Its CLI is built for a terminal and its SDK isn't published as a library, so the app uses the catalogue cf is generated from and sends the requests itself, which keeps Cloudflare's error codes and adds no large runtime dependency.
+The Node server sends API requests with the signed-in user’s connection and zone permissions. The CLI runs during catalogue verification. Deployment uses the existing Docker image and a persistent SQLite volume.
 
 To move to a newer cf release, rebuild the catalogue from that release's source and check it:
 
 ```bash
-npm run cf:sync            # latest cf on npm, or: npm run cf:sync -- 1.0.0-beta.5
+npm run cf:sync            # latest cf on npm, or: npm run cf:sync -- 1.0.0
 npm run cf:check           # compare every command's request with cf's own --dry-run
 ```
 
-`cf:sync` reads cf's generated command files at the release tag and reports any command whose request it couldn't map fully; those still run in the Console with the request body entered as JSON. `cf:check` downloads that cf release with npx, fills in every command's arguments and flags, and compares the method, URL, query string and body with `cf <command> --dry-run`. Nothing is sent to Cloudflare. It exits with an error if any command differs, apart from a short list of known differences in cf itself.
+`cf:sync` reads path and query mappings from the GA `cf schema` metadata and reads headers, body fields, upload mappings and redaction rules from the tagged command sources. The sync reports CLI-specific behaviour that requires separate handling. The Console accepts JSON input for Workers AI and registration. Registration uses the guided Registrar page for purchases. Deleting a Worker in the Console leaves its Containers in place. Use the CLI for its optional Container cleanup.
+
+`cf:check` downloads the exact CLI version in the catalogue and compares a sample request for each API command with the CLI’s dry run. It checks the HTTP method, path, query, body encoding and preview body, including uploaded filenames and redacted fields. The check uses dummy credentials and a local registration schema. An unexpected CLI rejection or request mismatch fails the check.
 
 ## Console
 
@@ -91,7 +93,7 @@ npm run cf:check           # compare every command's request with cf's own --dry
 - **Command** shows the equivalent cf command line to copy into a terminal. **Dry run** shows the request without sending it, as `--dry-run` does. **Run** sends it and shows what cf would print (the `result`), Cloudflare's whole response, and the request that was sent, with **Next page** for paged lists.
 - Commands cf asks to confirm, and every delete, ask here too.
 
-A link such as `/console?command=dns+dnssec+get&zone=<zone id>` opens a command with a zone chosen.
+A link such as `/console?command=dns+dnssec+get&zone=<zone id>` opens a command with a zone chosen. Bookmarks and recent commands from the beta open the GA name when the HTTP method and API path identify a single replacement.
 
 ## Tools
 

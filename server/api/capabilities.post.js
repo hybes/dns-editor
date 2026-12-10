@@ -83,14 +83,12 @@ export default defineEventHandler(async (event) => {
 		// managed and DDoS rulesets in the same list need other permissions. Reading any one of them
 		// is enough, since the page asks for each phase separately.
 		const probeRulesets = async (zoneId) => {
-			const list = await run('rulesets account-rulesets list', { zone: zoneId, flags: { 'per-page': 50 } })
+			const list = await run('rulesets list', { zone: zoneId, flags: { 'per-page': 50 } })
 			if (!list?.success) return unavailable(reasonFrom(list, 'Rulesets unavailable'), fixableFrom(list))
 			const own = (list.result || []).filter((ruleset) => ruleset?.id && ruleset.kind === 'zone').slice(0, 3)
 			if (!own.length) return AVAILABLE
 			const details = await Promise.all(
-				own.map((ruleset) =>
-					run('rulesets account-rulesets get', { zone: zoneId, args: { 'ruleset-id': ruleset.id } })
-				)
+				own.map((ruleset) => run('rulesets get', { zone: zoneId, args: { id: ruleset.id } }))
 			)
 			if (details.some((detail) => detail?.success)) return AVAILABLE
 			return unavailable(reasonFrom(details[0], 'Rulesets unavailable'), fixableFrom(...details))
@@ -165,9 +163,7 @@ export default defineEventHandler(async (event) => {
 			probe('DNSSEC', 'dns dnssec get', { zone: zoneId }),
 			probe('DNS settings', 'dns settings account get', { zone: zoneId, target: 'zone' }),
 			forAccount(() => probe('Turnstile', 'turnstile widgets list', { account: accountId })),
-			enterpriseOnly(
-				forAccount(() => probe('DNS Views', 'dns settings account views list', { account: accountId }))
-			),
+			enterpriseOnly(forAccount(() => probe('DNS Views', 'dns views list', { account: accountId }))),
 			enterpriseOnly(forAccount(() => probe('DNS Firewall', 'dns-firewall list', { account: accountId }))),
 			// Peers are account-wide and exist only where zone transfers are enabled, so they answer
 			// for the whole feature, including a zone that has no transfer set up yet.

@@ -24,7 +24,7 @@ export default defineEventHandler(async (event) => {
 		for (let page = 0; page < MAX_PAGES; page++) {
 			const data = await cfCommand({
 				apiKey: body.apiKey,
-				command: 'rulesets account-rulesets list',
+				command: 'rulesets list',
 				zone: zoneId,
 				flags: { 'per-page': PAGE_SIZE, cursor: cursor || undefined }
 			})

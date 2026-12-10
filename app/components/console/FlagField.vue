@@ -25,12 +25,12 @@
 			@update:model-value="update"
 		/>
 		<UTextarea
-			v-else-if="input.format"
+			v-else-if="input.format && input.format !== 'scalar'"
 			:model-value="modelValue ?? ''"
 			:rows="3"
 			autoresize
 			:maxrows="16"
-			:placeholder="input.format === 'objects' ? '[{ … }]' : '{ … }'"
+			:placeholder="input.format === 'objects' ? '[{ … }]' : input.format === 'arrays' ? '[[ … ]]' : '{ … }'"
 			spellcheck="false"
 			autocapitalize="off"
 			autocomplete="off"
@@ -98,6 +98,9 @@ const hint = computed(() => {
 	const { input } = props
 	let kind = input.type === 'number' ? 'number' : input.type === 'boolean' ? 'true or false' : 'text'
 	if (input.format === 'objects') kind = 'JSON array of objects'
+	else if (input.format === 'map') kind = 'JSON object'
+	else if (input.format === 'arrays') kind = 'JSON array of arrays'
+	else if (input.format === 'scalar') kind = 'text, number or boolean'
 	else if (input.format === 'json') kind = 'JSON'
 	else if (input.enum?.length) kind = `one of ${input.enum.length}`
 	if (input.array && !input.format) kind = `list of ${kind === 'text' ? 'values' : kind}`

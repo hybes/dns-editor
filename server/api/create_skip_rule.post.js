@@ -98,7 +98,7 @@ export default defineEventHandler(async (event) => {
 
 		return await cfCommand({
 			apiKey: body.apiKey,
-			command: 'rulesets account-rulesets rules create',
+			command: 'rulesets rules create',
 			zone: zoneId,
 			args: { 'ruleset-id': rulesetId },
 			body: payload

@@ -17,7 +17,7 @@ export default defineEventHandler(async (event) => {
 
 		return await cfCommand({
 			apiKey: body.apiKey,
-			command: 'rulesets account-rulesets rules delete',
+			command: 'rulesets rules delete',
 			zone: zoneId,
 			args: { 'rule-id': ruleId },
 			flags: { 'ruleset-id': rulesetId }

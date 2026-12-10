@@ -1,5 +1,9 @@
 // Cloudflare facts that the pages and the server routes both rely on.
 
+// An empty cursor requests the first cursor-paginated page. A few cf choices also use the empty string.
+export const acceptsEmptyCfQuery = (input) =>
+	input.in === 'query' && (input.name === 'cursor' || input.enum?.includes(''))
+
 export const API_TOKENS_URL = 'https://dash.cloudflare.com/profile/api-tokens'
 
 // Every permission DNS Manager's pages use, named as Cloudflare's token form shows them (its API

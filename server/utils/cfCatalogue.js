@@ -50,29 +50,23 @@ const searchIndex = (catalogue) => {
 			.map((_, index) => catalogue.groups[words.slice(0, index + 1).join(' ')] || '')
 			.join(' ')
 
-	const documents = [
-		...catalogue.commands.map((command) => ({
-			command: command.command,
+	const documents = [...catalogue.commands, ...catalogue.local]
+		.filter((command) => !command.hidden && !command.excludeFromSearch)
+		.map((command) => ({
+			command: `cf ${command.command}`,
 			summary: command.summary,
 			description: command.description,
+			keywords: command.keywords?.join(' ') || '',
 			context: [
 				groupText(command.command.split(' ')),
-				...command.args.map((arg) => `${arg.name} ${arg.description || ''}`),
-				...command.flags.map((flag) => `${flag.name} ${flag.description || ''}`)
+				...(command.args || []).map((arg) => `${arg.name} ${arg.description || ''}`),
+				...(command.flags || []).map((flag) => `${flag.name} ${flag.description || ''}`),
+				command.searchContext
 			].join(' ')
-		})),
-		...catalogue.local
-			.filter((command) => !catalogue.byName.has(command.command))
-			.map((command) => ({
-				command: command.command,
-				summary: command.summary,
-				description: command.summary,
-				context: groupText(command.command.split(' '))
-			}))
-	]
+		}))
 
 	const index = new MiniSearch({
-		fields: ['command', 'summary', 'description', 'context'],
+		fields: ['command', 'summary', 'description', 'keywords', 'context'],
 		storeFields: ['command', 'summary'],
 		idField: 'command'
 	})
@@ -90,10 +84,11 @@ export async function searchCfCommands(query, { limit = 5 } = {}) {
 		.search(text, {
 			prefix: true,
 			fuzzy: 0.2,
-			boost: { command: 8, summary: 5, description: 2, context: 0.5 }
+			boost: { command: 8, summary: 5, description: 2, keywords: 5, context: 0.5 }
 		})
 		.slice(0, limit)
-		.map(({ command, summary }) => {
+		.map(({ command: fullName, summary }) => {
+			const command = normaliseCommandName(fullName)
 			const entry = catalogue.byName.get(command)
 			return entry ? commandSummary(entry) : { command, summary, local: true }
 		})
@@ -128,9 +123,11 @@ export async function browseCfCommands(prefix = '') {
 		const group = words.slice(0, depth + 1).join(' ')
 		groups.set(group, (groups.get(group) || 0) + 1)
 	}
-	for (const command of catalogue.commands) visit(command.command, commandSummary(command))
+	for (const command of catalogue.commands) {
+		if (!command.hidden) visit(command.command, commandSummary(command))
+	}
 	for (const command of catalogue.local) {
-		if (!catalogue.byName.has(command.command)) {
+		if (!command.hidden) {
 			visit(command.command, { command: command.command, summary: command.summary, local: true })
 		}
 	}

@@ -203,13 +203,14 @@
 				<UFormField
 					v-for="field in fileFields"
 					:key="field.field"
-					:label="`--file (${field.field})`"
+					:label="`--${field.field}`"
 					:name="`console-file-${field.field}`"
 					:error="fieldErrors[`file:${field.field}`] || false"
 					:ui="{ label: 'font-mono text-sm' }"
 				>
 					<UFileUpload
-						:model-value="fileInputs[field.field] || null"
+						:model-value="fileInputs[field.field] || (field.array ? [] : null)"
+						:multiple="field.array"
 						label="Drop a file here"
 						description="or choose one from your device"
 						layout="list"
@@ -502,42 +503,59 @@ const filteredOptionalFlags = computed(() => {
 
 const isSet = (value) =>
 	Array.isArray(value) ? value.some(isSet) : value !== undefined && value !== null && value !== ''
-const setOptionalCount = computed(() => optionalFlags.value.filter((flag) => isSet(values.value[flag.name])).length)
+const setOptionalCount = computed(
+	() => optionalFlags.value.filter((flag) => hasCfInput(flag, values.value[flag.name])).length
+)
 
 const fileFields = computed(() => (props.command.form || []).filter((field) => field.file))
 const takesBody = computed(() => ['json', 'octet-stream'].includes(props.command.bodyKind))
 const bodyReplacesFlags = computed(
-	() => props.command.bodyKind === 'json' && props.command.flags.some((flag) => flag.in === 'body')
+	() =>
+		props.command.bodyKind === 'json' &&
+		[...props.command.args, ...props.command.flags].some((input) => input.in === 'body')
 )
 const bodyRequired = computed(
-	() => props.command.bodyKind === 'octet-stream' || (props.command.bodyKind === 'json' && !bodyReplacesFlags.value)
+	() =>
+		props.command.modelInput ||
+		(props.command.bodyKind === 'octet-stream' &&
+			!files.value.file &&
+			!isSet(values.value[props.command.multipartFlag])) ||
+		(props.command.bodyKind === 'json' && !bodyReplacesFlags.value)
 )
 const bodyHelp = computed(() => {
+	if (props.command.modelInput) return 'Model input as JSON.'
 	if (props.command.bodyKind === 'octet-stream') {
 		return `Sent as it is${props.command.contentType ? `, as ${props.command.contentType}` : ''}.`
 	}
 	if (bodyReplacesFlags.value) {
-		return 'Optional. The whole request body as JSON, for fields the options above don’t cover. It replaces the body options, as cf’s --body does.'
+		return 'Optional. The whole request body as JSON, for fields the options above don’t cover. It replaces the body options.'
 	}
 	return 'This command takes its request body as JSON. See Cloudflare’s API docs for its fields.'
 })
 
 // Reads the file as base64 so binary files arrive intact.
-const setFile = async (field, file) => {
-	fileInputs.value = { ...fileInputs.value, [field]: file || null }
+const encodeFile = async (file) => {
+	const bytes = new Uint8Array(await file.arrayBuffer())
+	let binary = ''
+	for (let index = 0; index < bytes.length; index += 0x8000) {
+		binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+	}
+	return { name: file.name, base64: btoa(binary) }
+}
+const setFile = async (field, selected) => {
+	fileInputs.value[field] = selected
+	files.value[field] = undefined
 	fieldErrors.value[`file:${field}`] = ''
-	const { [field]: _previous, ...others } = files.value
-	files.value = others
-	if (!file) return
+	if (!selected || (Array.isArray(selected) && !selected.length)) return
+	const current = fileInputs.value[field]
 	try {
-		const bytes = new Uint8Array(await file.arrayBuffer())
-		let binary = ''
-		for (let index = 0; index < bytes.length; index += 0x8000) {
-			binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
-		}
-		files.value = { ...files.value, [field]: { name: file.name, base64: btoa(binary) } }
+		const encoded = Array.isArray(selected)
+			? await Promise.all(selected.map(encodeFile))
+			: await encodeFile(selected)
+		if (fileInputs.value[field] === current) files.value[field] = encoded
 	} catch {
-		fieldErrors.value[`file:${field}`] = 'Couldn’t read that file. Choose it again.'
+		if (fileInputs.value[field] === current)
+			fieldErrors.value[`file:${field}`] = 'Couldn’t read that file. Choose it again.'
 	}
 }
 
@@ -546,7 +564,7 @@ const setFile = async (field, file) => {
 const cleanValues = (inputs) =>
 	Object.fromEntries(
 		inputs
-			.filter((input) => isSet(values.value[input.name]))
+			.filter((input) => hasCfInput(input, values.value[input.name]))
 			.map((input) => {
 				const value = values.value[input.name]
 				return [input.name, Array.isArray(value) ? value.filter(isSet) : value]
@@ -581,11 +599,13 @@ const payload = (dryRun) => ({
 // --- Running ------------------------------------------------------------------------------
 
 const destructive = computed(() => Boolean(props.command.confirm) || props.command.method === 'DELETE')
-const confirmDescription = computed(() =>
-	props.command.confirm
+const confirmDescription = computed(() => {
+	if (props.command.command === 'workers delete')
+		return 'Deleting this Worker leaves any associated Containers running. They can still incur charges.'
+	return props.command.confirm
 		? 'cf asks before running this command, because it changes, deletes or charges for something and can’t be undone from here.'
 		: 'This deletes something in your Cloudflare account. It can’t be undone from here.'
-)
+})
 
 const formRoot = useTemplateRef('formRoot')
 const outputRoot = useTemplateRef('outputRoot')
@@ -598,6 +618,11 @@ const clearErrors = () => {
 // The checks the server would make first, so the field can say what's wrong.
 const validate = () => {
 	clearErrors()
+	for (const { field } of fileFields.value) {
+		const chosen = fileInputs.value[field]
+		if (chosen && (!Array.isArray(chosen) || chosen.length) && !files.value[field])
+			fieldErrors.value[`file:${field}`] = 'Wait for the file to load or choose it again.'
+	}
 	if (onZone.value && !zoneId.value) fieldErrors.value.zone = 'Choose the zone to run this against'
 	if (usesAccount.value && !accountId.value) fieldErrors.value.account = 'Choose the account to run this against'
 	for (const arg of props.command.args) {
@@ -608,7 +633,7 @@ const validate = () => {
 		if (!coveredByBody && !isSet(values.value[flag.name]))
 			fieldErrors.value[flag.name] = `--${flag.name} is required`
 	}
-	if (bodyRequired.value && bodyValue.value === undefined && !fileFields.value.length) {
+	if (bodyRequired.value && bodyValue.value === undefined) {
 		fieldErrors.value.body = 'Enter the request body'
 	}
 	if (props.command.bodyKind === 'json' && bodyValue.value !== undefined) {

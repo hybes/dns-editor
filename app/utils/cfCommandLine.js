@@ -1,3 +1,5 @@
+import { acceptsEmptyCfQuery } from '../../shared/utils/cloudflare'
+
 // The cf command line that does what the console is about to do, for copying into a terminal.
 
 const PLAIN = /^[A-Za-z0-9@%+=:,./_-]+$/
@@ -10,6 +12,8 @@ export const shellQuote = (value) => {
 
 const isSet = (value) =>
 	Array.isArray(value) ? value.some(isSet) : value !== undefined && value !== null && value !== ''
+
+export const hasCfInput = (input, value) => isSet(value) || (value === '' && acceptsEmptyCfQuery(input))
 
 const asText = (value) => (typeof value === 'object' ? JSON.stringify(value) : String(value))
 
@@ -39,7 +43,7 @@ export function cfCommandLine(command, { values = {}, zone = '', account = '', t
 
 	for (const flag of command.flags || []) {
 		const value = values[flag.name]
-		if (!isSet(value)) continue
+		if (!hasCfInput(flag, value)) continue
 		if (flag.type === 'boolean' && !flag.format) {
 			parts.push(value === true || value === 'true' ? `--${flag.name}` : `--no-${flag.name}`)
 			continue
@@ -49,7 +53,10 @@ export function cfCommandLine(command, { values = {}, zone = '', account = '', t
 	}
 
 	for (const field of (command.form || []).filter((item) => item.file)) {
-		if (files[field.field]) parts.push('--file', shellQuote(files[field.field].name || field.field))
+		const selected = files[field.field]
+		if (selected)
+			for (const file of Array.isArray(selected) ? selected : [selected])
+				parts.push(`--${field.field}`, shellQuote(file.name || field.field))
 	}
 	if (isSet(body)) parts.push('--body', shellQuote(typeof body === 'string' ? body.trim() : JSON.stringify(body)))
 

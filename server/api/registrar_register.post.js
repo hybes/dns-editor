@@ -217,9 +217,9 @@ export default defineEventHandler(async (event) => {
 		const request = await buildCfRequest(command, {
 			apiKey,
 			account,
+			flags: { prefer: 'respond-async' },
 			body: { ...registration, domain_name: domain, years: quote.years }
 		})
-		request.headers = { ...request.headers, Prefer: 'respond-async' }
 
 		let created
 		try {

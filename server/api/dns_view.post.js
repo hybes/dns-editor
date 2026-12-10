@@ -46,16 +46,16 @@ export default defineEventHandler(async (event) => {
 		const target = { apiKey: request.apiKey, account: accountId, args: { 'view-id': request.id } }
 
 		if (action === 'get') {
-			return await cfCommand({ ...target, command: 'dns settings account views get' })
+			return await cfCommand({ ...target, command: 'dns views get' })
 		}
 
 		const data = await cfCommand({
 			...target,
-			command: action === 'update' ? 'dns settings account views edit' : 'dns settings account views delete',
+			command: action === 'update' ? 'dns views edit' : 'dns views delete',
 			body: changes || undefined
 		})
 		if (data?.success) {
-			const listPath = await cfCommandPath('dns settings account views list', { account: accountId })
+			const listPath = await cfCommandPath('dns views list', { account: accountId })
 			invalidateCfCache({ apiKey: request.apiKey, paths: [listPath] })
 		}
 		return data

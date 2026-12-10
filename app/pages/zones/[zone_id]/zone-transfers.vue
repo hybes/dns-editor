@@ -686,7 +686,7 @@ const loadOutgoingStatus = async () => {
 	outgoingStatus.error = ''
 	try {
 		const response = await exec(
-			'dns zone-transfers outgoing status get',
+			'dns zone-transfers outgoing status',
 			{ zone: id },
 			{ fallback: 'Couldn’t read the outgoing transfer status' }
 		)
@@ -791,7 +791,7 @@ const sectionMenu = (direction) => {
 		links.push({
 			label: 'Open status in Console',
 			icon: 'i-lucide-square-terminal',
-			to: consoleLink('dns zone-transfers outgoing status get')
+			to: consoleLink('dns zone-transfers outgoing status')
 		})
 	}
 	if (!canDelete.value) return [links]
@@ -816,7 +816,7 @@ const forceAxfr = async () => {
 	busy.axfr = true
 	const fallback = 'Cloudflare didn’t start the transfer'
 	try {
-		await exec('dns zone-transfers force-axfr create', { zone: id }, { fallback })
+		await exec('dns zone-transfers force-axfr', { zone: id }, { fallback })
 		if (id !== zoneId.value) return
 		notify.success(
 			'Transfer requested',

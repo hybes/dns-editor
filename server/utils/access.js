@@ -77,11 +77,10 @@ function commandAccess(command, request, shared) {
 	}
 	let action = rule.action || actionOf(command.method)
 	const deletes = request?.body?.deletes
-	if (command.command === 'dns records batch' && deletes && (!Array.isArray(deletes) || deletes.length))
+	if (command.path === '/zones/{zone_id}/dns_records/batch' && deletes && (!Array.isArray(deletes) || deletes.length))
 		action = 'delete'
 	// Replacing a whole ruleset can remove rules even though the API uses PUT.
-	if (['rulesets account-rulesets update', 'rulesets account-rulesets phases update'].includes(command.command))
-		action = 'delete'
+	if (rule.area === 'rules' && command.method === 'PUT') action = 'delete'
 	return [rule.area, action]
 }
 

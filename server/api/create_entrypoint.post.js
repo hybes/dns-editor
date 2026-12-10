@@ -21,11 +21,8 @@ const ZONE_PHASES = new Set([
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '')
 
-// Creates an empty entry point ruleset for one phase. This deliberately uses `rulesets
-// account-rulesets create` (a POST) rather than `phases update` (a PUT to the phase's entry
-// point): that PUT replaces every rule already in the entry point, so a page showing a stale
-// list could wipe live rules. Cloudflare refuses the POST
-// when the phase already has an entry point, which leaves existing rules untouched.
+// Cloudflare refuses `rulesets create` if the phase already has an entry point.
+// Using it here protects existing rules when the page's list is stale.
 export default defineEventHandler(async (event) => {
 	try {
 		const body = await readJsonBody(event)
@@ -46,7 +43,7 @@ export default defineEventHandler(async (event) => {
 
 		return await cfCommand({
 			apiKey: body.apiKey,
-			command: 'rulesets account-rulesets create',
+			command: 'rulesets create',
 			zone: zoneId,
 			body: { name: 'default', kind: 'zone', phase, rules: [] }
 		})

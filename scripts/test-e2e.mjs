@@ -211,6 +211,7 @@ const cloudflare = createServer((req, res) => {
 		}
 		if ((match = path.match(/^\/accounts\/(\w+)\//))) {
 			if (match[1] !== ACCOUNT || !who.zones.length) return refuse(res)
+			if (path.endsWith('/values/sample') || path.endsWith('/scripts/example/secrets')) return ok(res, {})
 			if (path.endsWith('/registrar/registrations')) {
 				if (req.method === 'POST')
 					return token === MADE_TOKEN ? ok(res, { state: 'succeeded', completed: true }) : refuse(res)
@@ -456,6 +457,62 @@ try {
 		(await call(owner, 'connections/add', { token: 'nope-nope-nope' })).json?.reason === 'invalid'
 	)
 	check('owner adds a connection', (await call(owner, 'connections/add', { token: OWNER_TOKEN })).json?.success)
+	const bookmarked = await call(owner, 'cf/command', { command: 'dns records batch' })
+	check('a beta Console bookmark opens the GA command', bookmarked.json?.result?.command === 'dns records bulk-apply')
+	// GA uses a different multipart wire name for the main KV file and redacts secret
+	// bodies when describing a request. Check the actual transport as well as the preview.
+	const kvUpload = await call(owner, 'cf/run', {
+		command: 'kv keys put',
+		account: ACCOUNT,
+		args: { 'key-name': 'sample' },
+		flags: { 'namespace-id': 'test', metadata: '{"kind":"test"}' },
+		files: { file: { name: 'sample.txt', text: 'sample value' } }
+	})
+	const multipart = seen.findLast((entry) => entry.path.endsWith('/values/sample'))?.body
+	check(
+		'KV metadata and file use Cloudflare’s multipart fields',
+		kvUpload.json?.success &&
+			kvUpload.json.request?.bodyKind === 'multipart' &&
+			typeof multipart === 'string' &&
+			multipart.includes('name="value"; filename="sample.txt"') &&
+			multipart.includes('sample value') &&
+			multipart.includes('name="metadata"')
+	)
+	const secret = await call(owner, 'cf/run', {
+		command: 'workers secrets update',
+		account: ACCOUNT,
+		flags: { worker: 'example', type: 'secret_text', text: 'sample secret' },
+		args: { name: 'TEST' }
+	})
+	check(
+		'secret updates send the value and redact the returned request',
+		secret.json?.success &&
+			secret.json.request?.body?.text === '<redacted>' &&
+			seen.some((entry) => entry.path.includes('/secrets') && entry.body?.text === 'sample secret')
+	)
+	const badMap = await call(owner, 'cf/run', {
+		command: 'accounts applications tags update',
+		account: ACCOUNT,
+		args: { id: 'example' },
+		body: { tags: [] },
+		dryRun: true
+	})
+	check('a required JSON map rejects arrays in a raw body', badMap.status === 400)
+	const conflict = await call(owner, 'cf/run', {
+		command: 'registrar registrations check',
+		account: ACCOUNT,
+		args: { domains: ['example.com'] },
+		body: { domains: ['other.test'] },
+		dryRun: true
+	})
+	check('conflicting positional arguments and raw JSON are refused', conflict.status === 400)
+	const invalidVariant = await call(owner, 'cf/run', {
+		command: 'email-sending suppressions create',
+		account: ACCOUNT,
+		flags: { email: 'test@example.com', 'scope-type': 'account', 'scope-value': 'example.com' },
+		dryRun: true
+	})
+	check('dry runs reject flags from incompatible body variants', invalidVariant.status === 400)
 	const ownerZones = (await call(owner, 'zones')).json?.result || []
 	check('owner sees all zones', ownerZones.length === 4, ownerZones.map((zone) => zone.name).join(','))
 	check('friend sees no zones yet', ((await call(mate, 'zones')).json?.result || []).length === 0)
@@ -625,7 +682,7 @@ try {
 	]
 	for (const [index, input] of batchInputs.entries()) {
 		seen.length = 0
-		const response = await call(mate, 'cf/run', { command: 'dns records batch', zone: Z1, ...input })
+		const response = await call(mate, 'cf/run', { command: 'dns records bulk-apply', zone: Z1, ...input })
 		check(
 			`batch deletions require delete access (${index + 1})`,
 			response.status === 403 && !seen.some((item) => item.path.endsWith('/dns_records/batch'))
@@ -635,7 +692,7 @@ try {
 		'edit access still permits a batch without deletions',
 		(
 			await call(mate, 'cf/run', {
-				command: 'dns records batch',
+				command: 'dns records bulk-apply',
 				zone: Z1,
 				body: { deletes: [], posts: [{ type: 'A', name: 'new.example.com', content: '192.0.2.3', ttl: 1 }] }
 			})
@@ -739,20 +796,25 @@ try {
 	})
 	check(
 		'delete access permits batch deletions',
-		(await call(mate, 'cf/run', { command: 'dns records batch', zone: Z1, body: { deletes: [{ id: RECORD }] } }))
-			.json?.success
+		(
+			await call(mate, 'cf/run', {
+				command: 'dns records bulk-apply',
+				zone: Z1,
+				body: { deletes: [{ id: RECORD }] }
+			})
+		).json?.success
 	)
 	const wholeRuleset = await call(mate, 'cf/run', {
-		command: 'rulesets account-rulesets update',
+		command: 'rulesets replace',
 		zone: Z1,
-		args: { 'ruleset-id': 'b'.repeat(32) },
+		args: { id: 'b'.repeat(32) },
 		body: { rules: [] }
 	})
 	check('replacing a whole ruleset requires delete access', wholeRuleset.status === 403)
 	const wholePhase = await call(mate, 'cf/run', {
-		command: 'rulesets account-rulesets phases update',
+		command: 'rulesets entrypoint replace',
 		zone: Z1,
-		args: { 'ruleset-phase': 'http_request_firewall_custom' },
+		args: { phase: 'http_request_firewall_custom' },
 		body: { rules: [] }
 	})
 	check('replacing a phase entry point requires delete access', wholePhase.status === 403)

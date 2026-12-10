@@ -3,14 +3,12 @@
 // cloudflare/cf source at a release tag.
 //
 //   npm run cf:sync                  latest cf release on npm
-//   npm run cf:sync -- 1.0.0-beta.5  a specific release
+//   npm run cf:sync -- 1.0.0  a specific release
 //
-// cf's published _meta/commands.json names every command, its flags and its API path, but
-// not where each flag goes in the request (query string, header or which nested body field).
-// That only exists in cf's generated command files, so this reads the `formatDryRun({...})`
-// block each one contains, which states the request cf would send, and records the mapping
-// the server needs to send the same request.
+// cf schema provides the wire names for path and query parameters. The generated command
+// files supply the remaining details for headers, body fields, files and validation.
 
+import JSON5 from 'json5'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,6 +16,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO = 'https://github.com/cloudflare/cf'
+const SEARCH_KEYWORDS = 'packages/cli/src/commands/cli/search-keywords.ts'
 const GENERATED = 'packages/cli/src/commands/_generated'
 const OUTPUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'cf', 'catalogue.json')
 
@@ -45,12 +44,12 @@ run('git', [
 	REPO,
 	checkout
 ])
-run('git', ['-C', checkout, 'sparse-checkout', 'set', GENERATED])
+run('git', ['-C', checkout, 'sparse-checkout', 'set', GENERATED, dirname(SEARCH_KEYWORDS)])
 
 const generated = join(checkout, GENERATED)
 const readJson = (file) => JSON.parse(readFileSync(join(generated, '_meta', file), 'utf8'))
 const meta = readJson('commands.json')
-
+const { schemas } = readJson('schemas.json')
 // --- A small reader for cf's generated TypeScript -----------------------------------------
 // The files are machine-written and regular, so matching brackets while skipping strings,
 // template literals and comments is enough; no TypeScript parser is needed.
@@ -161,7 +160,9 @@ const flagIn = (expression) => {
 // How cf turns the flag's text into the value it sends.
 const formatOf = (expression) => {
 	if (expression.includes('parseObjectArray(')) return 'objects'
-	if (/resolveFileToken\([\s\S]*"json"\s*\)/.test(expression)) return 'json'
+	if (expression.includes('parseJsonMap(')) return 'map'
+	if (expression.includes('parseNestedArray(')) return 'arrays'
+	if (expression.includes('parseScalarValue(')) return 'scalar'
 	return undefined
 }
 
@@ -179,30 +180,9 @@ const bodyFields = (body, warnings, prefix = []) =>
 			warnings.push(`body constant: ${key}`)
 			return []
 		}
-		return [{ flag, key: [...prefix, key], format: formatOf(value) }]
+		const nullable = /parseObjectArray\([\s\S]*?,\s*true,?\s*\)/.test(value)
+		return [{ flag, key: [...prefix, key], format: formatOf(value), nullable }]
 	})
-
-// The `${...}` expressions in the dry-run URL, in order.
-const urlExpressions = (block) => {
-	const at = block.indexOf('url:')
-	const open = block.indexOf('`', at)
-	const close = skipQuoted(block, open) - 1
-	const template = block.slice(open, close)
-	const found = []
-	for (let i = template.indexOf('${'); i !== -1; i = template.indexOf('${', i + 1)) {
-		const end = matchBracket(template, i + 1)
-		found.push(template.slice(i + 2, end))
-		i = end
-	}
-	return found
-}
-
-const PATH_SOURCES = [
-	[/__cfDryRunAccountId/, { from: 'account' }],
-	[/argv\.zone \?\? argv\.zoneId/, { from: 'zone' }],
-	[/^accountOrZone$/, { from: 'accountOrZone' }],
-	[/^accountOrZoneId$/, { from: 'accountOrZoneId' }]
-]
 
 // A double-quoted TypeScript string's value. JS allows escapes JSON doesn't, such as \`.
 const readString = (literal) => JSON.parse(literal.replace(/\\(?=[`$'])/g, ''))
@@ -224,7 +204,7 @@ const builderInputs = (src) => {
 			array: /\barray:\s*true/.test(body),
 			...(type && { type }),
 			...(description && { description: readString(description) }),
-			...(choices && { enum: JSON.parse(choices.replace(/,\s*\]$/, ']')) })
+			...(choices && { enum: JSON5.parse(choices) })
 		})
 	}
 	return found
@@ -258,6 +238,17 @@ const flagRules = (src) => {
 	}
 	if (groups.length) rules.groups = groups
 	return rules
+}
+
+const keywordSource = readFileSync(join(checkout, SEARCH_KEYWORDS), 'utf8')
+const keywords = JSON5.parse(`{${objectAfter(keywordSource, ' = {')}}`)
+const searchSettings = (command) => {
+	const terms = [...(command.search?.keywords || []), ...(keywords[command.command] || [])]
+	return {
+		...(command.hideCommand && { hidden: true }),
+		...(command.search?.exclude && { excludeFromSearch: true }),
+		...(terms.length && { keywords: terms })
+	}
 }
 
 // --- Per command --------------------------------------------------------------------------
@@ -302,9 +293,9 @@ const readCommand = (command) => {
 		method: command.httpMethod,
 		path: command.apiPath,
 		scope: scopeOf(command.apiPath),
-		bodyKind: command.hasRequestBody ? 'json' : 'none'
+		bodyKind: command.hasRequestBody ? 'json' : 'none',
+		...searchSettings(command)
 	}
-	if (command.hideCommand) entry.hidden = true
 
 	// Every input the command takes, keyed by normalised name. The builder's spelling wins,
 	// since it's what the CLI accepts; the catalogue's details win, since they're fuller.
@@ -332,48 +323,39 @@ const readCommand = (command) => {
 		return true
 	}
 
-	const dryRunAt = src.indexOf('formatDryRun({')
-	if (!file || dryRunAt === -1) {
-		// Hand-written commands (such as `ai run`) have no generated request to read, so only
-		// their raw --body form is offered.
-		warnings.push(file ? 'no dry-run block' : 'no generated file')
-		const placeholders = [...command.apiPath.matchAll(/\{([^}]+)\}/g)].map((match) => match[1])
-		entry.params = placeholders.map((param) => {
-			if (param === 'account_id') return { param, from: 'account' }
-			if (param === 'zone_id') return { param, from: 'zone' }
-			const arg = [...inputs.values()].find((item) => norm(item.name) === norm(param))
-			if (arg) Object.assign(arg, { in: 'path', key: param })
-			return { param, from: 'arg', flag: arg?.name || param }
-		})
+	const schema = schemas[name]
+	entry.params = schema.pathParams.map(({ name: param, flag }) => {
+		if (flag === 'zone') return { param, from: 'zone' }
+		if (!flag) {
+			const from = {
+				account_id: 'account',
+				account_or_zone: 'accountOrZone',
+				account_or_zone_id: 'accountOrZoneId'
+			}[param]
+			if (!from) throw new Error(`Unknown implicit path parameter {${param}} for cf ${name}`)
+			return { param, from }
+		}
+		if (!place(flag, 'path', { key: param, required: true }))
+			throw new Error(`Missing path input ${flag} for cf ${name}`)
+		return { param, from: 'arg', flag: input(flag).name }
+	})
+	for (const { name: key, flag } of schema.queryParams) {
+		if (flag && !place(flag, 'query', { key })) warnings.push(`query ${key} reads unknown flag ${flag}`)
+	}
+
+	const block = objectAfter(src, 'formatDryRun({')
+	if (!block) {
+		// The generated schema still supplies the path and query for hand-written commands.
+		if (name === 'ai run') {
+			place('model-name', 'body', { key: ['model'] })
+			entry.modelInput = true
+		} else if (name === 'registrar registrations create') {
+			place('domain-name', 'body', { key: ['domain_name'] })
+			place('prefer', 'header', { key: 'Prefer' })
+		}
+		warnings.push(file ? 'no dry-run block' : 'hand-written CLI workflow')
 		entry.handWritten = true
 	} else {
-		const block = objectAfter(src, 'formatDryRun({')
-
-		// Path: each {placeholder} in the API path lines up with a ${...} in the dry-run URL.
-		const placeholders = [...command.apiPath.matchAll(/\{([^}]+)\}/g)].map((match) => match[1])
-		const expressions = urlExpressions(block)
-		if (placeholders.length !== expressions.length) {
-			warnings.push(`path has ${placeholders.length} placeholders, URL has ${expressions.length}`)
-		}
-		entry.params = placeholders.map((param, index) => {
-			const expression = expressions[index] || ''
-			for (const [pattern, source] of PATH_SOURCES) if (pattern.test(expression)) return { param, ...source }
-			const raw = flagIn(expression)
-			if (!place(raw, 'path', { key: param })) {
-				warnings.push(`unknown path source for {${param}}`)
-				return { param, from: 'arg', flag: raw || param }
-			}
-			return { param, from: 'arg', flag: input(raw).name }
-		})
-
-		// Query string.
-		const query = objectAfter(src, 'const queryParams')
-		if (query) {
-			for (const { key, value } of entries(query)) {
-				if (!place(flagIn(value || ''), 'query', { key })) warnings.push(`query ${key} has no flag`)
-			}
-		}
-
 		// Headers set from flags, e.g. headers["Prefer"] = String(argv["prefer"]).
 		for (const match of src.matchAll(/headers\["([^"]+)"\]\s*=\s*String\(\s*(argv[^)]+)\)/g)) {
 			place(flagIn(match[2]), 'header', { key: match[1] })
@@ -388,15 +370,34 @@ const readCommand = (command) => {
 		const bodyAt = block.search(/\n\s*body:/)
 		const bodySrc = bodyAt === -1 ? '' : block.slice(bodyAt).replace(/^\s*body:\s*/, '')
 		if (kind === 'json') {
+			const unionAt = src.indexOf('const bodyUnions:')
+			if (unionAt !== -1) {
+				const open = src.indexOf('[', src.indexOf(' = ', unionAt))
+				entry.bodyUnions = JSON5.parse(src.slice(open, matchBracket(src, open) + 1)).map(
+					({ path, schema, variants }) => ({
+						path,
+						schema: schema || { oneOf: variants.map((variant) => variant.schema) }
+					})
+				)
+			}
+			const sensitiveAt = block.indexOf('sensitiveBodyPaths:')
+			if (sensitiveAt !== -1) {
+				const open = block.indexOf('[', sensitiveAt)
+				entry.sensitiveBodyPaths = JSON5.parse(block.slice(open, matchBracket(block, open) + 1))
+			}
+			const maxItems = /parseBody\(argv.body, \[\], (\d+)\)/.exec(bodySrc)
+			if (maxItems) entry.maxBodyItems = Number(maxItems[1])
+
 			const compact = bodySrc.indexOf('compactBody(')
 			if (compact !== -1) {
 				const open = bodySrc.indexOf('(', compact)
-				const inner = bodySrc.slice(open + 1, matchBracket(bodySrc, open)).trim()
+				const [inner] = splitTopLevel(bodySrc.slice(open + 1, matchBracket(bodySrc, open)))
 				if (inner.startsWith('{')) {
 					for (const field of bodyFields(inner.slice(1, -1), warnings)) {
 						const placed = place(field.flag, 'body', {
 							key: field.key,
-							...(field.format && { format: field.format })
+							...(field.format && { format: field.format }),
+							...(field.nullable && { nullable: true })
 						})
 						if (!placed) warnings.push(`body field ${field.key.join('.')} reads unknown flag ${field.flag}`)
 					}
@@ -404,21 +405,45 @@ const readCommand = (command) => {
 					warnings.push('body is neither an object nor a flag')
 				}
 			}
-		} else if (kind === 'multipart') {
-			const open = bodySrc.indexOf('{')
-			const fields = open === -1 ? [] : entries(bodySrc.slice(open + 1, matchBracket(bodySrc, open)))
+		}
+		if (src.includes('formData.append(')) {
 			entry.form = []
-			for (const { key, value } of fields) {
-				const raw = flagIn(value || '')
-				// --body stands in for the file's content, so the console offers it as the file field.
-				if (raw === 'body') continue
-				if (raw === 'file') {
-					entry.form.push({ field: key, file: true })
-					continue
+			// cf's multipart preview uses CLI flag names. Its append() calls carry the
+			// actual wire names and distinguish uploaded files from plain text.
+			const multipartFlag = /argv\["([^"]+)"\] !== undefined \? "multipart"/.exec(kindSource)?.[1]
+			if (multipartFlag) entry.multipartFlag = multipartFlag
+			for (const match of src.matchAll(/formData\.append\(/g)) {
+				const open = match.index + match[0].length - 1
+				const [field, expression] = splitTopLevel(src.slice(open + 1, matchBracket(src, open)))
+				const key = JSON5.parse(field)
+				const file = expression.includes('new Blob(') || expression.includes('readMultipartFile(')
+				let flag = flagIn(expression)
+				if (expression.includes('new Blob(')) flag = 'file'
+				if (expression.includes('filePath') || expression.includes('typeof v')) {
+					const assignment = src
+						.slice(0, open)
+						.match(
+							/(?:const filePath of|const v =) argv\["([^"]+)"\][^;]*?;?\s*(?:\) \{\s*)?formData\.append$/
+						)
+					flag = assignment?.[1]
 				}
-				if (!place(raw, 'form', { key })) warnings.push(`form field ${key} has no flag`)
+				if (flag === 'body') continue
+				if (file && flag) {
+					entry.form.push({ field: flag, key, file: true, ...(input(flag)?.array && { array: true }) })
+					inputs.delete(norm(flag))
+				} else if (!place(flag, 'form', { key })) warnings.push(`form field ${key} has no flag`)
 			}
-		} else if (kind === 'octet-stream') {
+		}
+		if (kind === 'multipart') {
+			for (const match of src.matchAll(/setNestedValue\(bodyData, \["([^"]+)"\], argv\["([^"]+)"\]\)/g)) {
+				const [, key, flag] = match
+				if (input(flag) && !input(flag).in) {
+					place(flag, 'form', { key })
+					entry.jsonFormFlag = flag
+				}
+			}
+		}
+		if (kind === 'octet-stream') {
 			const type = /"Content-Type":\s*"([^"]+)"/.exec(src)?.[1]
 			if (type) entry.contentType = type
 		}
@@ -450,6 +475,12 @@ const readCommand = (command) => {
 	// Positional arguments in the order the CLI takes them.
 	const position = (arg) => inputs.get(norm(arg.name))?.position ?? Infinity
 	entry.args.sort((a, b) => position(a) - position(b))
+	// Search also indexes CLI-only controls such as --body and --dry-run.
+	const mappedNames = new Set([...entry.flags, ...entry.args].map((item) => item.name))
+	entry.searchContext = [...command.arguments, ...command.options]
+		.filter((item) => !mappedNames.has(item.name))
+		.map((item) => `${item.name} ${item.description}`)
+		.join(' ')
 	if (warnings.length) warningsByCommand[name] = warnings
 	return entry
 }
@@ -458,20 +489,39 @@ const commands = meta.commands.filter((command) => command.apiPath).map(readComm
 
 // Local-only commands (dev, deploy, tunnels run…) can't run from a web server; listing them
 // lets the console explain that instead of saying the command doesn't exist.
-const local = meta.commands
+const localCommands = meta.commands
 	.filter((command) => !command.apiPath)
-	.map((command) => ({ command: command.command.replace(/^cf /, ''), summary: command.summary || '' }))
-const handWritten = readJson('hand-written-commands.json')
-	.commands.filter((command) => !command.handWritten?.overrides)
 	.map((command) => ({
 		command: command.command.replace(/^cf /, ''),
-		summary: command.summary || command.description?.split('\n')[0] || ''
+		summary: command.summary || command.description?.split('\n')[0] || '',
+		description: command.description,
+		searchContext: [...command.arguments, ...command.options]
+			.map((item) => `${item.name} ${item.description}`)
+			.join(' '),
+		...searchSettings(command)
 	}))
-const localCommands = [...new Map([...local, ...handWritten].map((item) => [item.command, item])).values()].sort(
-	(a, b) => a.command.localeCompare(b.command)
-)
+	.sort((a, b) => a.command.localeCompare(b.command))
 
 commands.sort((a, b) => a.command.localeCompare(b.command))
+
+// Keep bookmarks and recent commands working across renames. Redirect the detail page
+// only when exactly one current command has the old HTTP method and API path.
+const previous = existsSync(OUTPUT) ? JSON.parse(readFileSync(OUTPUT, 'utf8')) : {}
+const names = new Set([...commands, ...localCommands].map((item) => item.command))
+const byEndpoint = new Map()
+for (const item of commands) {
+	const key = `${item.method} ${item.path}`
+	byEndpoint.set(key, byEndpoint.has(key) ? null : item.command)
+}
+const redirects = {}
+for (const item of previous.commands || []) {
+	const replacement = byEndpoint.get(`${item.method} ${item.path}`)
+	if (!names.has(item.command) && replacement) redirects[item.command] = replacement
+}
+for (const [oldName, target] of Object.entries(previous.redirects || {})) {
+	const replacement = redirects[target] || (names.has(target) && target)
+	if (!names.has(oldName) && replacement) redirects[oldName] = replacement
+}
 
 // One command per line keeps diffs readable when cf is updated.
 const lines = [
@@ -480,6 +530,7 @@ const lines = [
 	`"source":${JSON.stringify(`${REPO}/tree/cf@${version}`)},`,
 	`"groups":${JSON.stringify(meta.descriptions || {})},`,
 	`"local":${JSON.stringify(localCommands)},`,
+	`"redirects":${JSON.stringify(Object.fromEntries(Object.entries(redirects).sort()))},`,
 	'"commands":[',
 	commands.map((command) => JSON.stringify(command)).join(',\n'),
 	']',
@@ -490,6 +541,6 @@ writeFileSync(OUTPUT, `${lines.join('\n')}\n`)
 const warned = Object.entries(warningsByCommand)
 console.log(`Wrote ${commands.length} commands from cf@${version} to ${OUTPUT}`)
 if (warned.length) {
-	console.log(`${warned.length} commands need a look (the console still offers them with --body):`)
+	console.log(`${warned.length} commands have CLI-specific behaviour to review:`)
 	for (const [name, warnings] of warned) console.log(`  ${name}: ${warnings.join('; ')}`)
 }

@@ -12,6 +12,7 @@
 
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -25,16 +26,6 @@ const prefix = process.argv[2] || ''
 const ZONE = '023e105f4ecef8ad9ca31a8372d0c353'
 const ACCOUNT = 'aaaabbbbccccddddeeeeffff00001111'
 const CONCURRENCY = 8
-
-// Differences that come from cf itself rather than from this app, as of cf 1.0.0-beta.5.
-const KNOWN = {
-	// cf sends an empty string for an unset choice whose first option is "".
-	'load-balancers searches list': 'query',
-	// cf sends inline JSON for --params as a string; the app sends it as JSON.
-	'workflows instances create': 'body',
-	// cf reads a positional called "version" as its own --version flag.
-	'zero-trust dlp datasets upload': 'url'
-}
 
 // The server code uses Nitro's extensionless imports and a JSON import; teach Node both.
 const serverUrl = pathToFileURL(join(root, 'server')).href
@@ -50,7 +41,7 @@ registerHooks({
 		return next(specifier, context)
 	},
 	load(url, context, next) {
-		if (url.endsWith('.json')) {
+		if (url.startsWith(serverUrl) && url.endsWith('.json')) {
 			const source = readFileSync(fileURLToPath(url), 'utf8')
 			return { format: 'module', source: `export default ${source}`, shortCircuit: true }
 		}
@@ -69,9 +60,18 @@ const { stdout: cfPath } = await run('npx', ['--yes', '-p', `cf@${catalogue.vers
 })
 const cf = cfPath.trim()
 
+// Use one valid variant when the flags describe mutually exclusive body shapes.
+const unionSamples = {
+	'definition-mode': 'managed',
+	'definition-topic-id': 'topic',
+	'definition-schema-version': 1,
+	'auth-requirements-type': 'NoAuth'
+}
+
 const sample = (input, index) => {
 	if (input.format === 'objects') return `[{"k":"v${index}"}]`
-	if (input.format === 'json') return `{"k":${index}}`
+	if (input.format === 'arrays') return '[[1, 2]]'
+	if (input.format === 'map' || input.format === 'json') return `{"k":${index}}`
 	if (input.enum?.length) return input.array ? [input.enum[0]] : input.enum[0]
 	if (input.type === 'number') return input.array ? [index + 1] : index + 1
 	if (input.type === 'boolean') return true
@@ -84,7 +84,10 @@ const inputsFor = (command) => {
 	const flags = {}
 	const line = command.command.split(' ')
 	command.args.forEach((arg, index) => {
-		const value = sample(arg, index)
+		const value =
+			command.command === 'registrar registrations create' && arg.name === 'domain-name'
+				? 'example.test'
+				: sample(arg, index)
 		args[arg.name] = value
 		line.push(...(Array.isArray(value) ? value : [value]).map(String))
 	})
@@ -95,22 +98,37 @@ const inputsFor = (command) => {
 				(others.includes(flag.name) && name in flags)
 		)
 		if (clashes) return
-		const value = sample(flag, index + 10)
+		const union = command.bodyUnions?.find(
+			({ path }) => flag.in === 'body' && path.every((key, i) => flag.key[i] === key)
+		)
+		// Required fields identify the default variant. A managed definition also needs its topic.
+		if (union && !flag.required && !(flag.name in unionSamples)) return
+		const value = union && flag.name in unionSamples ? unionSamples[flag.name] : sample(flag, index + 10)
 		flags[flag.name] = value
 		if (flag.type === 'boolean' && !flag.format) line.push(`--${flag.name}`)
 		else for (const item of Array.isArray(value) ? value : [value]) line.push(`--${flag.name}`, String(item))
 	})
+	const files = {}
+	for (const { field, array } of command.form || []) {
+		const file = { name: `${field}.txt`, text: 'sample' }
+		files[field] = array ? [file] : file
+		line.push(`--${field}`, file.name)
+	}
 	let body
-	if (
-		(command.bodyKind === 'json' && !command.flags.some((flag) => flag.in === 'body')) ||
-		command.bodyKind === 'octet-stream'
+	if (command.command === 'registrar registrations create') {
+		body = '{"years":1}'
+		line.push('--body', body)
+	} else if (
+		command.modelInput ||
+		(command.bodyKind === 'json' && ![...command.args, ...command.flags].some((input) => input.in === 'body')) ||
+		(command.bodyKind === 'octet-stream' && !files.file)
 	) {
 		body = '{"k":1}'
 		line.push('--body', body)
 	}
 	if (command.scope === 'zone') line.push('--zone', ZONE)
 	line.push('--dry-run')
-	return { args, flags, body, line }
+	return { args, flags, files, body, line }
 }
 
 const plain = (value) => JSON.parse(JSON.stringify(value ?? null))
@@ -127,24 +145,52 @@ const sorted = (value) => {
 }
 const same = (a, b) => JSON.stringify(sorted(plain(a))) === JSON.stringify(sorted(plain(b)))
 
+// Registration dry-runs consult the extension's live schema, even with an explicit --body.
+// Serve just that read locally. All CLI subprocesses use this origin with dummy credentials.
+const schemaServer = createServer((request, response) => {
+	if (request.method !== 'GET' || request.url !== `/client/v4/accounts/${ACCOUNT}/registrar/extensions/test`) {
+		response.writeHead(404).end()
+		return
+	}
+	response.writeHead(200, { 'content-type': 'application/json' })
+	response.end(
+		JSON.stringify({
+			success: true,
+			result: {
+				registration_schema: {
+					type: 'object',
+					properties: { domain_name: { type: 'string' }, years: { type: 'integer', minimum: 1 } },
+					required: ['domain_name', 'years']
+				}
+			}
+		})
+	)
+})
+await new Promise((resolve) => schemaServer.listen(0, '127.0.0.1', resolve))
+schemaServer.unref()
+const cliApiBase = `http://127.0.0.1:${schemaServer.address().port}/client/v4`
+
 const check = async (command) => {
-	if (command.handWritten) return { skipped: 'hand-written in cf' }
-	if (command.bodyKind === 'multipart') return { skipped: 'file upload' }
-	const { args, flags, body, line } = inputsFor(command)
+	const { args, flags, files, body, line } = inputsFor(command)
 
 	let theirs
 	try {
 		const { stdout } = await run(cf, line, {
-			env: { ...process.env, CLOUDFLARE_API_TOKEN: 'x', CLOUDFLARE_ACCOUNT_ID: ACCOUNT, NO_COLOR: '1' },
+			env: {
+				...process.env,
+				CLOUDFLARE_API_TOKEN: 'x',
+				CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
+				NO_COLOR: '1',
+				CLOUDFLARE_API_BASE_URL: cliApiBase,
+				CF_SEND_TELEMETRY: 'false',
+				CI: 'true'
+			},
 			timeout: 60_000
 		})
 		theirs = JSON.parse(stdout)
 	} catch (error) {
 		return {
-			skipped: `cf rejected the sample input: ${String(error.stderr || error.message)
-				.trim()
-				.split('\n')
-				.pop()}`
+			differences: [`cf rejected the sample input: ${String(error.stderr || error.message).trim()}`]
 		}
 	}
 
@@ -157,6 +203,7 @@ const check = async (command) => {
 			target: command.scope === 'zone' ? 'zone' : 'account',
 			args,
 			flags,
+			files,
 			body
 		})
 		ours = describeCfRequest(command, request)
@@ -170,14 +217,16 @@ const check = async (command) => {
 	if (!same(theirs.query || {}, ours.query || {})) {
 		differences.push(`query ${JSON.stringify(plain(theirs.query))} ≠ ${JSON.stringify(ours.query)}`)
 	}
-	if (theirs.bodyKind === 'json' && !same(theirs.body, ours.body)) {
+	if (theirs.bodyKind !== ours.bodyKind) differences.push(`body kind ${theirs.bodyKind} ≠ ${ours.bodyKind}`)
+	if (!same(theirs.body, ours.body)) {
 		differences.push(`body ${JSON.stringify(plain(theirs.body))} ≠ ${JSON.stringify(ours.body)}`)
 	}
 	return differences.length ? { differences } : { ok: true }
 }
 
 const commands = catalogue.commands.filter((command) => command.command.startsWith(prefix))
-const results = { ok: 0, known: [], skipped: [], failed: [] }
+if (!commands.length) throw new Error(`No cf commands match ${prefix}`)
+const results = { ok: 0, failed: [] }
 let next = 0
 await Promise.all(
 	Array.from({ length: CONCURRENCY }, async () => {
@@ -185,20 +234,14 @@ await Promise.all(
 			const command = commands[next++]
 			const result = await check(command)
 			if (result.ok) results.ok++
-			else if (result.skipped) results.skipped.push(`${command.command}: ${result.skipped}`)
-			else if (
-				KNOWN[command.command] &&
-				result.differences.every((text) => text.startsWith(KNOWN[command.command]))
-			) {
-				results.known.push(command.command)
-			} else results.failed.push(`${command.command}: ${result.differences.join('; ')}`)
+			else results.failed.push(`${command.command}: ${result.differences.join('; ')}`)
 		}
 	})
 )
 
 console.log(
-	`${results.ok} of ${commands.length} commands match cf@${catalogue.version}; ${results.known.length} known cf differences, ${results.skipped.length} skipped, ${results.failed.length} different.`
+	`${results.ok} of ${commands.length} commands match cf@${catalogue.version}; ${results.failed.length} different.`
 )
-for (const line of results.skipped) console.log(`  skipped  ${line}`)
+schemaServer.close()
 for (const line of results.failed) console.log(`  DIFFERS  ${line}`)
 process.exitCode = results.failed.length ? 1 : 0

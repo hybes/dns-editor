@@ -8,19 +8,17 @@ const ACTIONS = ['get', 'update', 'delete']
 // The same checks run for creates in turnstile_widgets.post.js; keep the two in step.
 const MODES = ['managed', 'non-interactive', 'invisible']
 const CLEARANCE_LEVELS = ['no_clearance', 'jschallenge', 'managed', 'interactive']
-const REGIONS = ['world', 'china']
 
 // cf's `update` is a PUT that replaces the whole widget, so name, domains and mode are
 // required even when only one setting changed.
 const readWidget = (body) => {
-	const widget = readAccountPayload(body, 'widget', 'Widget')
+	const { region: _region, ...widget } = readAccountPayload(body, 'widget', 'Widget')
 	return {
 		...widget,
 		name: accountFields.text(widget.name, 'Name', { max: 254 }),
 		domains: accountFields.list(widget.domains, 'Domains', { max: 200 }),
 		mode: accountFields.oneOf(widget.mode, 'Mode', MODES, { required: true }),
 		clearance_level: accountFields.oneOf(widget.clearance_level, 'Clearance level', CLEARANCE_LEVELS),
-		region: accountFields.oneOf(widget.region, 'Region', REGIONS),
 		bot_fight_mode: accountFields.boolean(widget.bot_fight_mode, 'Bot Fight Mode'),
 		ephemeral_id: accountFields.boolean(widget.ephemeral_id, 'Ephemeral ID'),
 		offlabel: accountFields.boolean(widget.offlabel, 'Offlabel')

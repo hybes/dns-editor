@@ -125,7 +125,7 @@
 
 <script setup>
 // The account's billing history from `cf accounts billing history list`, a page at a time, with
-// a receipt download (`cf accounts billing getReceiptPdf`, which returns the PDF as base64) for
+// a receipt download (`cf accounts billing get-receipt-pdf`, which returns the PDF as base64) for
 // entries that have one and a link to Cloudflare's hosted invoice where it gives one.
 const props = defineProps({
 	account: { type: String, required: true },
@@ -294,7 +294,7 @@ const downloadReceipt = async (entry) => {
 	downloading.add(receipt)
 	try {
 		const response = await exec(
-			'accounts billing getReceiptPdf',
+			'accounts billing get-receipt-pdf',
 			{ account: props.account, args: { 'receipt-id': receipt } },
 			{ fallback: 'Cloudflare didn’t return the receipt' }
 		)

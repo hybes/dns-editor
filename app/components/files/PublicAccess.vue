@@ -327,7 +327,7 @@ const loadManaged = async () => {
 	if (managed.status !== 'ready') managed.status = 'loading'
 	try {
 		const response = await exec(
-			'r2 buckets domains managed list',
+			'r2 buckets domains managed get',
 			withZone({ flags: { 'bucket-name': props.bucket } }),
 			{ fallback }
 		)
@@ -422,7 +422,7 @@ const askManaged = (value) => {
 const setManaged = async () => {
 	const enabled = managedTarget.value
 	const response = await exec(
-		'r2 buckets domains managed update',
+		'r2 buckets domains managed replace',
 		withZone({ args: { 'bucket-name': props.bucket }, flags: { enabled } }),
 		{ fallback: enabled ? 'Cloudflare didn’t turn on the address' : 'Cloudflare didn’t turn off the address' }
 	)

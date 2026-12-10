@@ -26,9 +26,9 @@ export default defineEventHandler(async (event) => {
 
 		const current = await cfCommand({
 			apiKey: body.apiKey,
-			command: 'rulesets account-rulesets get',
+			command: 'rulesets get',
 			zone: zoneId,
-			args: { 'ruleset-id': rulesetId }
+			args: { id: rulesetId }
 		})
 		if (!current?.success) return current
 
@@ -45,7 +45,7 @@ export default defineEventHandler(async (event) => {
 
 		return await cfCommand({
 			apiKey: body.apiKey,
-			command: 'rulesets account-rulesets rules update',
+			command: 'rulesets rules update',
 			zone: zoneId,
 			args: { 'rule-id': ruleId },
 			flags: { 'ruleset-id': rulesetId },

@@ -137,7 +137,12 @@ const loadCommand = async () => {
 	loading.value = true
 	try {
 		const found = await getCommand(name)
-		if (current === token) command.value = found
+		if (current !== token) return
+		if (found && found.command !== name) {
+			await router.replace({ query: { ...route.query, command: found.command } })
+			return
+		}
+		command.value = found
 	} catch (reason) {
 		if (current === token) {
 			command.value = null
