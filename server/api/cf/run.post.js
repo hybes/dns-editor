@@ -17,6 +17,7 @@ const GUARDED_COMMANDS = {
 
 // These commands only read account data, including the POST that checks availability.
 const registrar = {
+	statuses: [403],
 	code: 10000,
 	reason: 'Authentication error',
 	message: 'This connection can’t access Registrar. Check its Registrar permission for this account.'
@@ -28,6 +29,7 @@ const LOOKUPS = new Map([
 	[
 		'billing usage get-account-usage-v2',
 		{
+			statuses: [400, 401, 403],
 			code: 1171,
 			reason: 'billable-usage.api.resource.insufficient_permissions',
 			message: 'This connection can’t access billable usage. Check Billing Read for this account.'
@@ -106,7 +108,8 @@ export default defineEventHandler(async (event) => {
 			userId: user?.id
 		}
 		// A change made here can affect any page's cached reads, so drop them all for this token.
-		if (response?.success && command.method !== 'GET') {
+		if (lookup) described.readOnly = true
+		if (response?.success && command.method !== 'GET' && !lookup) {
 			invalidateCfCache({ apiKey })
 			if (command.command.startsWith('registrar ')) forgetRenewals()
 			log.info('console', logText`${command.command} succeeded (${command.method})`, {

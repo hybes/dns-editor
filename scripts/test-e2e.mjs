@@ -213,7 +213,8 @@ const cloudflare = createServer((req, res) => {
 		if ((match = path.match(/^\/accounts\/(\w+)\//))) {
 			if (match[1] !== ACCOUNT || !who.zones.length) return refuse(res)
 			if (lookupReplies.length) {
-				const { status, errors } = lookupReplies.shift()
+				const { status, errors, retryAfter } = lookupReplies.shift()
+				if (retryAfter) res.setHeader('Retry-After', retryAfter)
 				if (!status) return req.socket.destroy()
 				if (!errors) return send(res, status, null)
 				return send(res, status, { success: false, errors, messages: [], result: null })
@@ -504,6 +505,31 @@ try {
 		)
 	}
 
+	for (const status of [400, 401]) {
+		lookupReplies = [{ status, errors: [billingDenied] }]
+		const { json } = await call(owner, 'cf/run', { account: ACCOUNT, ...lookups[3][0] })
+		check(
+			`billing explains an explicit ${status} insufficient_permissions refusal`,
+			json?.errors?.[0]?.message.includes('Billing Read')
+		)
+	}
+	await settle()
+	check('explicit billing refusals stay at info', appStderr.length === beforeWarnings)
+
+	await call(owner, 'accounts', { fresh: true })
+	const beforeCheck = seen.length
+	const beforeSuccess = appStdout.length
+	const checked = await call(owner, 'cf/run', { account: ACCOUNT, ...availability })
+	await call(owner, 'accounts')
+	await settle()
+	check(
+		'a successful availability check leaves cached accounts alone and logs no write',
+		checked.json?.success &&
+			checked.json.request?.readOnly &&
+			seen.length === beforeCheck + 1 &&
+			!appStdout.slice(beforeSuccess).includes(availability.command)
+	)
+
 	const fault = { code: 7003, message: 'Could not route' }
 	const unavailable = { status: 503, errors: [denied] }
 	for (const reply of [unavailable, { status: 0 }, { status: 200 }]) {
@@ -538,6 +564,18 @@ try {
 				lines.length === 1 &&
 				lines[0].startsWith('cloudflare:') &&
 				lines[0].includes(String(replies[0].status))
+		)
+	}
+	for (const [input, reply] of [
+		[availability, { ...unavailable, retryAfter: '60' }],
+		[{ command: 'r2 buckets create', flags: { name: 'write-once' } }, unavailable]
+	]) {
+		const before = seen.length
+		lookupReplies = [reply]
+		const { json } = await call(owner, 'cf/run', { account: ACCOUNT, ...input })
+		check(
+			`${input.command} respects a long Retry-After or a non-repeatable write`,
+			json?.success === false && seen.length === before + 1 && seen.at(-1).method === 'POST'
 		)
 	}
 	lookupReplies = []

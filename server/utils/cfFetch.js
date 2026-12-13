@@ -135,7 +135,7 @@ const isConnectionFailure = (error) => error?.name === 'TypeError' && error?.mes
 // Resolves to { response }, { retry: true } for a recoverable first attempt, or { failed } with an error envelope when Cloudflare doesn't
 // answer in time or the connection fails. Other errors, such as a token that isn't a valid
 // header value, throw.
-const cloudflareFetch = async (path, init, timeout = REQUEST_TIMEOUT_MS, canRetry = false) => {
+const cloudflareFetch = async (path, init, timeout = REQUEST_TIMEOUT_MS, { lookup, canRetry } = {}) => {
 	const started = performance.now()
 	const method = init?.method || 'GET'
 	try {
@@ -143,6 +143,9 @@ const cloudflareFetch = async (path, init, timeout = REQUEST_TIMEOUT_MS, canRetr
 			...init,
 			signal: AbortSignal.timeout(timeout)
 		})
+		// A lookup can stall after the headers. Use the same retry and outage handling
+		// as a timeout before the headers arrive.
+		if (lookup) return { response, data: await readJson(response, timeout, lookup) }
 		return { response }
 	} catch (error) {
 		if (canRetry && (isTimeout(error) || isConnectionFailure(error))) return { retry: true }
@@ -179,7 +182,10 @@ const readJson = async (response, timeout, lookup) => {
 	try {
 		return await response.json()
 	} catch (error) {
-		if (!lookup && isTimeout(error)) return timeoutEnvelope(timeout)
+		if (isTimeout(error)) {
+			if (lookup) throw error
+			return timeoutEnvelope(timeout)
+		}
 		return null
 	}
 }
@@ -196,7 +202,13 @@ const performRequest = async (request, canRetry = Boolean(request.lookup)) => {
 	const others = Object.fromEntries(
 		Object.entries(headers || {}).filter(([name]) => name.toLowerCase() !== 'content-type')
 	)
-	const { response, failed, retry } = await cloudflareFetch(
+	// Split the usual timeout between the two attempts for a read-only lookup.
+	const {
+		response,
+		failed,
+		retry,
+		data: lookupData
+	} = await cloudflareFetch(
 		url,
 		{
 			method,
@@ -207,12 +219,12 @@ const performRequest = async (request, canRetry = Boolean(request.lookup)) => {
 			},
 			body: raw ? rawBody : body == null ? undefined : JSON.stringify(body)
 		},
-		timeout,
-		canRetry
+		lookup ? REQUEST_TIMEOUT_MS / 2 : timeout,
+		{ lookup, canRetry }
 	)
 	if (failed) return failed
 
-	const data = response && (await readJson(response, timeout, lookup))
+	const data = lookup ? lookupData : await readJson(response, timeout)
 	// Only the selected read-only commands may be replayed. Honour a longer Retry-After
 	// by returning the failure instead of holding the page open.
 	if (canRetry && (retry || response.status >= 500 || (response.ok && !data) || response.status === 429)) {
@@ -224,7 +236,7 @@ const performRequest = async (request, canRetry = Boolean(request.lookup)) => {
 	}
 	if (
 		lookup &&
-		response.status === 403 &&
+		lookup.statuses.includes(response.status) &&
 		data?.success === false &&
 		Array.isArray(data.errors) &&
 		data.errors.length &&
