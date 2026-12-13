@@ -477,7 +477,7 @@ export function describeCfRequest(command, request) {
 
 // Sends a built request. Resolves to Cloudflare's envelope; commands whose answer isn't
 // JSON (raw output) resolve to { success: true, result: { contentType, text | base64 } }.
-export async function sendCfRequest(apiKey, command, request, { cacheTtl = 0, fresh = false, timeout } = {}) {
+export async function sendCfRequest(apiKey, command, request, { cacheTtl = 0, fresh = false, timeout, lookup } = {}) {
 	const { method, path, query, headers } = request
 	if (command.output === 'raw') {
 		const raw = await cfFetchRaw({ apiKey, method, path, query, headers, body: request.body, timeout })
@@ -495,6 +495,7 @@ export async function sendCfRequest(apiKey, command, request, { cacheTtl = 0, fr
 		body: request.body,
 		rawBody: request.rawBody,
 		contentType: request.contentType,
+		lookup,
 		cacheTtl,
 		fresh,
 		timeout

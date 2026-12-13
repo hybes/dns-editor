@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { log, logText, logValue, msSince } from '../../shared/utils/log'
 
@@ -97,16 +98,19 @@ const pathOnly = (url) => String(url).split('?')[0]
 
 // Warns about Cloudflare answers that mean something degraded: a 5xx, rate limiting, a body
 // that isn't JSON, or a write that Cloudflare refused. Failed reads are usually a missing
-// permission the pages already explain, so they aren't logged.
-function noteResponse({ method, url, response, data, started }) {
+// permission the pages already explain. For Console lookups we recognise those explicitly.
+function noteResponse({ method, url, response, data, started, lookup }) {
 	const status = response.status
 	// Some deletes answer 204 with no body at all, which is still a success. A 200 whose body
 	// isn't JSON (an HTML error page from a proxy, say) is worth a warning.
-	if (!data && response.ok && (status === 204 || response.headers.get('content-length') === '0')) return
-	const refusedWrite = method !== 'GET' && method !== 'HEAD' && (!response.ok || data?.success === false)
-	if (status < 500 && status !== 429 && data && !refusedWrite) return
+	if (!lookup && !data && response.ok && (status === 204 || response.headers.get('content-length') === '0')) return
+	const reportFailure = lookup
+		? !response.ok || data?.success !== true
+		: method !== 'GET' && method !== 'HEAD' && (!response.ok || data?.success === false)
+	if (status < 500 && status !== 429 && data && !reportFailure) return
 	const path = pathOnly(url)
-	const errors = describeCfErrors(data)
+	const codes = (Array.isArray(data?.errors) ? data.errors : []).map((item) => item?.code).filter(Boolean)
+	const errors = lookup ? codes.filter(Number.isInteger).join(', ') : describeCfErrors(data)
 	const facts = {
 		method,
 		path,
@@ -115,7 +119,7 @@ function noteResponse({ method, url, response, data, started }) {
 		durationMs: msSince(started),
 		cfRay: response.headers.get('cf-ray') || undefined,
 		cfErrors: errors || undefined,
-		cfErrorCodes: (Array.isArray(data?.errors) ? data.errors : []).map((item) => item?.code).filter(Boolean)
+		cfErrorCodes: codes
 	}
 	const what = !data ? 'answered without JSON' : status === 429 ? 'rate limited' : 'failed'
 	const line = logText`${method} ${path} ${what} ${status}${errors ? logText` (${errors})` : ''}`
@@ -128,10 +132,10 @@ function noteResponse({ method, url, response, data, started }) {
 // Node's fetch() rejects with this when the connection to Cloudflare fails or drops.
 const isConnectionFailure = (error) => error?.name === 'TypeError' && error?.message === 'fetch failed'
 
-// Resolves to { response }, or to { failed } with an error envelope when Cloudflare doesn't
+// Resolves to { response }, { retry: true } for a recoverable first attempt, or { failed } with an error envelope when Cloudflare doesn't
 // answer in time or the connection fails. Other errors, such as a token that isn't a valid
 // header value, throw.
-const cloudflareFetch = async (path, init, timeout = REQUEST_TIMEOUT_MS) => {
+const cloudflareFetch = async (path, init, timeout = REQUEST_TIMEOUT_MS, canRetry = false) => {
 	const started = performance.now()
 	const method = init?.method || 'GET'
 	try {
@@ -141,6 +145,7 @@ const cloudflareFetch = async (path, init, timeout = REQUEST_TIMEOUT_MS) => {
 		})
 		return { response }
 	} catch (error) {
+		if (canRetry && (isTimeout(error) || isConnectionFailure(error))) return { retry: true }
 		if (isTimeout(error)) {
 			log.outage('cloudflare', logText`${method} ${pathOnly(path)} timed out after ${timeout} ms`, {
 				method,
@@ -170,11 +175,11 @@ const cloudflareFetch = async (path, init, timeout = REQUEST_TIMEOUT_MS) => {
 	}
 }
 
-const readJson = async (response, timeout) => {
+const readJson = async (response, timeout, lookup) => {
 	try {
 		return await response.json()
 	} catch (error) {
-		if (isTimeout(error)) return timeoutEnvelope(timeout)
+		if (!lookup && isTimeout(error)) return timeoutEnvelope(timeout)
 		return null
 	}
 }
@@ -182,7 +187,8 @@ const readJson = async (response, timeout) => {
 // `body` is sent as JSON; `rawBody` is sent as it is with `contentType`, for the few
 // endpoints that take another format (SCIM, KV values). `headers` are the extra request
 // headers some commands set, such as Prefer.
-const performRequest = async ({ token, method, url, headers, body, rawBody, contentType, timeout }) => {
+const performRequest = async (request, canRetry = Boolean(request.lookup)) => {
+	const { token, method, url, headers, body, rawBody, contentType, timeout, lookup } = request
 	const started = performance.now()
 	const raw = rawBody !== undefined
 	// A command can set the content type itself, such as an R2 object's (`--content-type`).
@@ -190,7 +196,7 @@ const performRequest = async ({ token, method, url, headers, body, rawBody, cont
 	const others = Object.fromEntries(
 		Object.entries(headers || {}).filter(([name]) => name.toLowerCase() !== 'content-type')
 	)
-	const { response, failed } = await cloudflareFetch(
+	const { response, failed, retry } = await cloudflareFetch(
 		url,
 		{
 			method,
@@ -201,12 +207,43 @@ const performRequest = async ({ token, method, url, headers, body, rawBody, cont
 			},
 			body: raw ? rawBody : body == null ? undefined : JSON.stringify(body)
 		},
-		timeout
+		timeout,
+		canRetry
 	)
 	if (failed) return failed
 
-	const data = await readJson(response, timeout)
-	noteResponse({ method, url, response, data, started })
+	const data = response && (await readJson(response, timeout, lookup))
+	// Only the selected read-only commands may be replayed. Honour a longer Retry-After
+	// by returning the failure instead of holding the page open.
+	if (canRetry && (retry || response.status >= 500 || (response.ok && !data) || response.status === 429)) {
+		const after = response?.headers.get('retry-after')
+		if (!after || Number(after) <= 1) {
+			await delay(after ? 1000 : 250)
+			return performRequest(request, false)
+		}
+	}
+	if (
+		lookup &&
+		response.status === 403 &&
+		data?.success === false &&
+		Array.isArray(data.errors) &&
+		data.errors.length &&
+		data.errors.every(
+			(error) =>
+				error?.code === lookup.code &&
+				error.message === lookup.reason &&
+				(error.error_chain == null || (Array.isArray(error.error_chain) && !error.error_chain.length))
+		)
+	) {
+		return { ...data, errors: data.errors.map((error) => ({ ...error, message: lookup.message })) }
+	}
+	noteResponse({ method, url, response, data, started, lookup })
+	if (lookup && (response.status >= 500 || response.status === 429)) {
+		return errorEnvelope('Cloudflare couldn’t complete the lookup. Try again later.')
+	}
+	if (lookup && (typeof data?.success !== 'boolean' || (data.success === false && !Array.isArray(data.errors)))) {
+		return errorEnvelope('Cloudflare didn’t return a valid answer. Try again.')
+	}
 
 	if (!data) {
 		// Some deletes answer 204 with no body at all, which is still a success.
@@ -380,6 +417,7 @@ export async function cfFetch({
 	contentType,
 	cacheTtl = 0,
 	fresh = false,
+	lookup,
 	timeout
 }) {
 	assertSafePath(path)
@@ -397,6 +435,7 @@ export async function cfFetch({
 		contentType,
 		cacheTtl,
 		fresh,
+		lookup,
 		timeout
 	})
 }

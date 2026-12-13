@@ -15,6 +15,26 @@ const GUARDED_COMMANDS = {
 		'Register domains on the Registrar page, which shows Cloudflare’s quote and checks the price again just before buying.'
 }
 
+// These commands only read account data, including the POST that checks availability.
+const registrar = {
+	code: 10000,
+	reason: 'Authentication error',
+	message: 'This connection can’t access Registrar. Check its Registrar permission for this account.'
+}
+const LOOKUPS = new Map([
+	['registrar registrations check', registrar],
+	['registrar registrations search', registrar],
+	['registrar registrations list', registrar],
+	[
+		'billing usage get-account-usage-v2',
+		{
+			code: 1171,
+			reason: 'billable-usage.api.resource.insufficient_permissions',
+			message: 'This connection can’t access billable usage. Check Billing Read for this account.'
+		}
+	]
+])
+
 // Runs any cf API command with the flags the console collected, or with dryRun just describes
 // the request, as `cf <command> --dry-run` does.
 // Body: { apiKey, command, zone?, account?, accountOfZone?, target?, args?, flags?, body?, files?, dryRun? }
@@ -71,36 +91,36 @@ export default defineEventHandler(async (event) => {
 			return { success: true, errors: [], messages: [], result: null, request: described, dryRun: true }
 		}
 
-		const response = await sendCfRequest(apiKey, command, request)
+		const lookup = LOOKUPS.get(command.command)
+		const response = await sendCfRequest(apiKey, command, request, { lookup })
 		const user = event.context.user
+		// Keep the redaction marker out of the log's own body field.
+		const { body: requestBody, ...inputs } = facts
 		const outcome = {
-			...facts,
+			...inputs,
+			requestBody,
 			requestPath: request.path,
 			zoneId: request.zoneId,
 			accountId: request.accountId,
 			shared: event.context.access?.shared || undefined,
-			userId: user?.id,
-			username: user?.username
+			userId: user?.id
 		}
 		// A change made here can affect any page's cached reads, so drop them all for this token.
 		if (response?.success && command.method !== 'GET') {
 			invalidateCfCache({ apiKey })
 			if (command.command.startsWith('registrar ')) forgetRenewals()
-			log.info('console', logText`${user?.username} ran ${command.command} (${command.method} ${request.path})`, {
+			log.info('console', logText`${command.command} succeeded (${command.method})`, {
 				...outcome,
 				outcome: 'success'
 			})
 		} else if (!response?.success) {
-			const errors = describeCfErrors(response)
-			log.warn(
-				'console',
-				logText`${user?.username} ran ${command.command}: Cloudflare refused it (${errors || 'no detail'})`,
-				{
-					...outcome,
-					outcome: 'refused',
-					cfErrors: errors
-				}
-			)
+			// cfFetch reports unexpected lookup failures once, after any retry.
+			const write = lookup ? log.info : log.warn
+			write('console', logText`${command.command}: ${lookup ? 'lookup failed' : 'Cloudflare refused it'}`, {
+				...outcome,
+				outcome: 'refused',
+				cfErrors: describeCfErrors(response)
+			})
 		}
 		return { ...response, request: described }
 	} catch (error) {

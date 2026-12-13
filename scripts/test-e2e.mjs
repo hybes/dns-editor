@@ -53,6 +53,7 @@ const seen = []
 let rejectMadeToken = false
 let failSetupDeletion = false
 let registrarReadOnly = false
+let lookupReplies = []
 const buckets = new Set([BUCKET, 'shop-demo-com'])
 const permissionGroups = [
 	...[
@@ -211,6 +212,12 @@ const cloudflare = createServer((req, res) => {
 		}
 		if ((match = path.match(/^\/accounts\/(\w+)\//))) {
 			if (match[1] !== ACCOUNT || !who.zones.length) return refuse(res)
+			if (lookupReplies.length) {
+				const { status, errors } = lookupReplies.shift()
+				if (!status) return req.socket.destroy()
+				if (!errors) return send(res, status, null)
+				return send(res, status, { success: false, errors, messages: [], result: null })
+			}
 			if (path.endsWith('/values/sample') || path.endsWith('/scripts/example/secrets')) return ok(res, {})
 			if (path.endsWith('/registrar/registrations')) {
 				if (req.method === 'POST')
@@ -274,6 +281,7 @@ const dataDir = mkdtempSync(join(tmpdir(), 'dns-manager-e2e-'))
 let app
 // The server's warnings and errors, for checks on what it logged.
 let appStderr = ''
+let appStdout = ''
 const outageWarnings = () => appStderr.split('\n').filter((line) => line.startsWith('cap: couldn’t reach')).length
 const settle = () => new Promise((resolve) => setTimeout(resolve, 300))
 const stop = () => {
@@ -326,8 +334,9 @@ try {
 			NUXT_PUBLIC_CAP_API_ENDPOINT: `http://127.0.0.1:${CF_PORT}/cap/${CAP_SITE_KEY}/`,
 			NUXT_CAP_SECRET_KEY: CAP_SECRET
 		},
-		stdio: ['ignore', 'ignore', 'pipe']
+		stdio: ['ignore', 'pipe', 'pipe']
 	})
+	app.stdout.on('data', (chunk) => (appStdout += chunk))
 	app.stderr.on('data', (chunk) => {
 		const text = String(chunk)
 		appStderr += text
@@ -457,6 +466,81 @@ try {
 		(await call(owner, 'connections/add', { token: 'nope-nope-nope' })).json?.reason === 'invalid'
 	)
 	check('owner adds a connection', (await call(owner, 'connections/add', { token: OWNER_TOKEN })).json?.success)
+	const denied = { code: 10000, message: 'Authentication error' }
+	const billingDenied = { code: 1171, message: 'billable-usage.api.resource.insufficient_permissions' }
+	const availability = { command: 'registrar registrations check', body: { domains: ['example.com'] } }
+	const lookups = [
+		[availability, denied],
+		[{ command: 'registrar registrations search', flags: { query: 'example' } }, denied],
+		[{ command: 'registrar registrations list' }, denied],
+		[
+			{ command: 'billing usage get-account-usage-v2', flags: { from: '2026-12-01', to: '2026-12-10' } },
+			billingDenied
+		]
+	]
+	await settle()
+	const beforeWarnings = appStderr.length
+	const beforeInfo = appStdout.length
+	for (const [input, error] of lookups) {
+		const before = seen.length
+		lookupReplies = [{ status: 403, errors: [error] }]
+		const { json } = await call(owner, 'cf/run', { account: ACCOUNT, ...input })
+		check(
+			`${input.command} explains the refusal without retrying or buying anything`,
+			json?.success === false &&
+				json.errors?.[0]?.code === error.code &&
+				json.errors[0].message.includes(error === denied ? 'Registrar permission' : 'Billing Read') &&
+				seen.length === before + 1 &&
+				(seen.at(-1).method === 'GET' || seen.at(-1).path.endsWith('/registrar/domain-check'))
+		)
+	}
+	await settle()
+	check('expected lookup refusals produce no warnings', appStderr.length === beforeWarnings)
+	const audit = appStdout.slice(beforeInfo).split('\n')
+	for (const [{ command }] of lookups) {
+		check(
+			`${command} has one info audit line`,
+			audit.filter((line) => line.startsWith(`console: ${command}:`)).length === 1
+		)
+	}
+
+	const fault = { code: 7003, message: 'Could not route' }
+	const unavailable = { status: 503, errors: [denied] }
+	for (const reply of [unavailable, { status: 0 }, { status: 200 }]) {
+		const before = seen.length
+		const warnings = appStderr.length
+		lookupReplies = [reply]
+		const { json } = await call(owner, 'cf/run', { account: ACCOUNT, ...availability })
+		await settle()
+		check(
+			`availability recovers after ${reply.status || 'a dropped connection'} with one retry and no warning`,
+			json?.success && seen.length === before + 2 && appStderr.length === warnings
+		)
+	}
+	for (const [input, replies] of [
+		[availability, [{ status: 403, errors: [denied, fault] }]],
+		[lookups[1][0], [{ status: 403, errors: [fault] }]],
+		[lookups[2][0], [{ status: 400, errors: [denied] }]],
+		[lookups[3][0], [{ status: 403, errors: [denied] }]],
+		[availability, [{ status: 200 }, { status: 200 }]],
+		[availability, [unavailable, unavailable]]
+	]) {
+		const before = seen.length
+		const warnings = appStderr.length
+		lookupReplies = [...replies]
+		const { json } = await call(owner, 'cf/run', { account: ACCOUNT, ...input })
+		await settle()
+		const lines = appStderr.slice(warnings).trim().split('\n').filter(Boolean)
+		check(
+			`${input.command} reports a ${replies[0].status} fault once and only retries transient failures`,
+			json?.success === false &&
+				seen.length === before + replies.length &&
+				lines.length === 1 &&
+				lines[0].startsWith('cloudflare:') &&
+				lines[0].includes(String(replies[0].status))
+		)
+	}
+	lookupReplies = []
 	const bookmarked = await call(owner, 'cf/command', { command: 'dns records batch' })
 	check('a beta Console bookmark opens the GA command', bookmarked.json?.result?.command === 'dns records bulk-apply')
 	// GA uses a different multipart wire name for the main KV file and redacts secret
