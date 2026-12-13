@@ -209,7 +209,8 @@ const SAFE_SUFFIX = /(?:id|ids|hint|count|type)$/
 // Database drivers attach the values bound to a query, which can be anything.
 const BOUND_PARAMS = new Set(['parameters', 'bindings', 'binds', 'bind', 'boundparameters', 'sqlparams'])
 // Only secret in a URL or `name=value` text: in objects these are Cloudflare error codes.
-const URL_ONLY = new Set(['code', 'state', 'oauthstate', 'authcode'])
+// Search terms also appear alone as q=... in outbound HTTP spans and breadcrumbs.
+const URL_ONLY = new Set(['code', 'state', 'oauthstate', 'authcode', 'q'])
 
 export function isSecretKey(key) {
 	const name = normalise(key)
@@ -278,7 +279,7 @@ function scrubJsonText(value, depth, copies) {
 }
 
 export function scrubString(value, depth = 0, copies = new Map()) {
-	if (typeof value !== 'string' || value.length < 4) return value
+	if (typeof value !== 'string' || value.length < 3) return value
 	const json = depth < 12 ? scrubJsonText(value, depth, copies) : undefined
 	if (json !== undefined) return json
 	return value
@@ -417,6 +418,7 @@ export function consoleRunFacts(command, input = {}) {
 		if (!values || typeof values !== 'object' || Array.isArray(values)) return undefined
 		const kept = {}
 		for (const [name, value] of Object.entries(values)) {
+			if (command?.command === 'registrar registrations search' && name === 'query') continue
 			const shown = consoleValue(specs.get(name) || { name, in: 'body' }, value)
 			if (shown !== undefined) kept[name] = shown
 		}

@@ -10,7 +10,8 @@ export function useCfCommands() {
 	// A change through /api/cf/run clears the server's cached reads for this token, so the
 	// pages' own caches are treated as out of date too.
 	const noteChange = (response) => {
-		if (response?.success && !response.dryRun && response.request?.method !== 'GET') markChanged()
+		if (response?.success && !response.dryRun && response.request?.method !== 'GET' && !response.request?.readOnly)
+			markChanged()
 		return response
 	}
 

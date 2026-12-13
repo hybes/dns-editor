@@ -49,11 +49,14 @@ export function useCfApi() {
 		}
 		if (response && response.success === false) {
 			if (isTokenRejected(response)) {
-				log.warn('cloudflare', logText`token rejected on /api/${endpoint}: ${cfErrorMessage(response)}`, {
-					endpoint,
-					cfErrorCodes: (response.errors || []).map((item) => item?.code).filter(Boolean),
-					once: 'token-rejected'
-				})
+				// The server already reports rejected lookup tokens. Keep the toast either way.
+				if (endpoint !== 'cf/run' || !response.request?.readOnly) {
+					log.warn('cloudflare', logText`token rejected on /api/${endpoint}`, {
+						endpoint,
+						cfErrorCodes: response.errors.map((item) => item?.code).filter(Number.isInteger),
+						once: 'token-rejected'
+					})
+				}
 				toast.add({
 					id: 'cf-token-rejected',
 					title: 'Cloudflare rejected a connection’s token',

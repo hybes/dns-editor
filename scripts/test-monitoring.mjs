@@ -626,6 +626,83 @@ function assertNoWorkerSecret(value) {
 	assert.ok(!json.includes(KEY_MATERIAL), `key material leaked: ${json}`)
 }
 
+test('Registrar search text stays out of fetch spans and breadcrumbs', () => {
+	const query = 'q=private-search-canary&limit=10'
+	const url = 'https://api.cloudflare.com/client/v4/accounts/fixture/registrar/domain-search'
+	const options = sentryOptions({ dsn: DEFAULT_SENTRY_DSN, environment: 'production', runtime: 'server' })
+	const crumb = options.beforeBreadcrumb({ category: 'http', data: { url, 'url.query': query } })
+	const span = sanitizeSentrySpan({ op: 'http.client', data: { 'url.full': `${url}?${query}`, 'url.query': query } })
+	for (const record of [crumb, span]) {
+		assert.ok(!JSON.stringify(record).includes('private-search-canary'))
+		assert.equal(record.data['url.query'], 'q=[redacted]&limit=10')
+	}
+})
+
+test('a stalled rate limit response still honours Retry-After', async (t) => {
+	const { cfFetch } = await import('../server/utils/cfFetch.js')
+	const outage = t.mock.method(log, 'outage', () => {})
+	const fetch = t.mock.method(globalThis, 'fetch', async () => ({
+		status: 429,
+		ok: false,
+		headers: new Headers({ 'Retry-After': '60' }),
+		json: async () => {
+			throw new DOMException('Timed out', 'TimeoutError')
+		}
+	}))
+	const result = await cfFetch({
+		apiKey: 'fixture',
+		path: '/accounts/fixture/registrar/domain-search',
+		lookup: { statuses: [403] }
+	})
+	assert.equal(result.success, false)
+	assert.equal(fetch.mock.callCount(), 1)
+	assert.equal(outage.mock.callCount(), 1)
+})
+
+test('malformed lookup errors cannot pass as results or reach the token check', async (t) => {
+	const { cfFetch } = await import('../server/utils/cfFetch.js')
+	const warnings = t.mock.method(log, 'warn', () => {})
+	for (const [status, body] of [
+		[200, { success: true, result: [], errors: {} }],
+		[403, { success: false, errors: [{ code: 10000, error_chain: {} }] }]
+	]) {
+		const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(body, { status }))
+		const result = await cfFetch({
+			apiKey: 'fixture',
+			path: '/accounts/fixture/registrar/registrations',
+			lookup: { statuses: [403], validResult: Array.isArray }
+		})
+		assert.equal(result.success, false)
+		assert.match(result.errors[0].message, /valid answer/)
+		assert.equal(fetch.mock.callCount(), status === 200 ? 2 : 1)
+		fetch.mock.restore()
+	}
+	assert.equal(warnings.mock.callCount(), 2)
+})
+
+test('Registrar searches keep the command but not the search text in logs', async (t) => {
+	const command = catalogue.commands.find((item) => item.command === 'registrar registrations search')
+	const query = 'private-search-canary'
+	const facts = consoleRunFacts(command, { flags: { query, limit: 10 } })
+	assert.equal(facts.command, command.command)
+	assert.equal(facts.flags.limit, 10)
+	assert.ok(!JSON.stringify(facts).includes(query))
+
+	const { cfFetch } = await import('../server/utils/cfFetch.js')
+	const warnings = t.mock.method(log, 'warn', () => {})
+	t.mock.method(globalThis, 'fetch', async () =>
+		Response.json({ success: false, errors: [{ code: 7003, message: query }] }, { status: 403 })
+	)
+	await cfFetch({
+		apiKey: 'fixture',
+		path: '/accounts/fixture/registrar/domain-search',
+		query: `?q=${query}`,
+		lookup: { statuses: [403], code: 10000 }
+	})
+	assert.equal(warnings.mock.callCount(), 1)
+	assert.ok(!JSON.stringify(warnings.mock.calls[0].arguments).includes(query))
+})
+
 test('Console runs record the command and non-secret inputs, never flag or body values', () => {
 	assert.ok(secretsUpdate, 'the catalogue has workers secrets update')
 	const facts = consoleRunFacts(secretsUpdate, consoleInput())
