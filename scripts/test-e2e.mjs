@@ -213,10 +213,10 @@ const cloudflare = createServer((req, res) => {
 		if ((match = path.match(/^\/accounts\/(\w+)\//))) {
 			if (match[1] !== ACCOUNT || !who.zones.length) return refuse(res)
 			if (lookupReplies.length) {
-				const { status, errors, retryAfter } = lookupReplies.shift()
+				const { status, errors, retryAfter, payload } = lookupReplies.shift()
 				if (retryAfter) res.setHeader('Retry-After', retryAfter)
 				if (!status) return req.socket.destroy()
-				if (!errors) return send(res, status, null)
+				if (!errors) return send(res, status, payload ?? null)
 				return send(res, status, { success: false, errors, messages: [], result: null })
 			}
 			if (path.endsWith('/values/sample') || path.endsWith('/scripts/example/secrets')) return ok(res, {})
@@ -490,7 +490,7 @@ try {
 			`${input.command} explains the refusal without retrying or buying anything`,
 			json?.success === false &&
 				json.errors?.[0]?.code === error.code &&
-				json.errors[0].message.includes(error === denied ? 'Registrar permission' : 'Billing Read') &&
+				json.errors[0].message.includes(error === denied ? 'Registrar permission' : 'not authorised') &&
 				seen.length === before + 1 &&
 				(seen.at(-1).method === 'GET' || seen.at(-1).path.endsWith('/registrar/domain-check'))
 		)
@@ -510,7 +510,7 @@ try {
 		const { json } = await call(owner, 'cf/run', { account: ACCOUNT, ...lookups[3][0] })
 		check(
 			`billing explains an explicit ${status} insufficient_permissions refusal`,
-			json?.errors?.[0]?.message.includes('Billing Read')
+			json?.errors?.[0]?.message.includes('not authorised')
 		)
 	}
 	await settle()
@@ -532,7 +532,13 @@ try {
 
 	const fault = { code: 7003, message: 'Could not route' }
 	const unavailable = { status: 503, errors: [denied] }
-	for (const reply of [unavailable, { status: 0 }, { status: 200 }]) {
+	for (const reply of [
+		unavailable,
+		{ status: 0 },
+		{ status: 200 },
+		{ status: 200, payload: {} },
+		{ status: 429, errors: [fault], retryAfter: new Date(0).toUTCString() }
+	]) {
 		const before = seen.length
 		const warnings = appStderr.length
 		lookupReplies = [reply]
@@ -549,6 +555,7 @@ try {
 		[lookups[2][0], [{ status: 400, errors: [denied] }]],
 		[lookups[3][0], [{ status: 403, errors: [denied] }]],
 		[availability, [{ status: 200 }, { status: 200 }]],
+		[lookups[2][0], Array(2).fill({ status: 200, payload: { success: true } })],
 		[availability, [unavailable, unavailable]]
 	]) {
 		const before = seen.length

@@ -626,6 +626,29 @@ function assertNoWorkerSecret(value) {
 	assert.ok(!json.includes(KEY_MATERIAL), `key material leaked: ${json}`)
 }
 
+test('Registrar searches keep the command but not the search text in logs', async (t) => {
+	const command = catalogue.commands.find((item) => item.command === 'registrar registrations search')
+	const query = 'private-search-canary'
+	const facts = consoleRunFacts(command, { flags: { query, limit: 10 } })
+	assert.equal(facts.command, command.command)
+	assert.equal(facts.flags.limit, 10)
+	assert.ok(!JSON.stringify(facts).includes(query))
+
+	const { cfFetch } = await import('../server/utils/cfFetch.js')
+	const warnings = t.mock.method(log, 'warn', () => {})
+	t.mock.method(globalThis, 'fetch', async () =>
+		Response.json({ success: false, errors: [{ code: 7003, message: query }] }, { status: 403 })
+	)
+	await cfFetch({
+		apiKey: 'fixture',
+		path: '/accounts/fixture/registrar/domain-search',
+		query: `?q=${query}`,
+		lookup: { statuses: [403], code: 10000 }
+	})
+	assert.equal(warnings.mock.callCount(), 1)
+	assert.ok(!JSON.stringify(warnings.mock.calls[0].arguments).includes(query))
+})
+
 test('Console runs record the command and non-secret inputs, never flag or body values', () => {
 	assert.ok(secretsUpdate, 'the catalogue has workers secrets update')
 	const facts = consoleRunFacts(secretsUpdate, consoleInput())

@@ -417,6 +417,7 @@ export function consoleRunFacts(command, input = {}) {
 		if (!values || typeof values !== 'object' || Array.isArray(values)) return undefined
 		const kept = {}
 		for (const [name, value] of Object.entries(values)) {
+			if (command?.command === 'registrar registrations search' && name === 'query') continue
 			const shown = consoleValue(specs.get(name) || { name, in: 'body' }, value)
 			if (shown !== undefined) kept[name] = shown
 		}

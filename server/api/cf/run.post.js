@@ -17,6 +17,7 @@ const GUARDED_COMMANDS = {
 
 // These commands only read account data, including the POST that checks availability.
 const registrar = {
+	validResult: (result) => Array.isArray(result?.domains),
 	statuses: [403],
 	code: 10000,
 	reason: 'Authentication error',
@@ -25,14 +26,15 @@ const registrar = {
 const LOOKUPS = new Map([
 	['registrar registrations check', registrar],
 	['registrar registrations search', registrar],
-	['registrar registrations list', registrar],
+	['registrar registrations list', { ...registrar, validResult: Array.isArray }],
 	[
 		'billing usage get-account-usage-v2',
 		{
+			validResult: Array.isArray,
 			statuses: [400, 401, 403],
 			code: 1171,
 			reason: 'billable-usage.api.resource.insufficient_permissions',
-			message: 'This connection can’t access billable usage. Check Billing Read for this account.'
+			message: 'This connection is not authorised to read billable usage for this account.'
 		}
 	]
 ])
@@ -88,12 +90,13 @@ export default defineEventHandler(async (event) => {
 			if (reason) throw createError({ statusCode: 403, message: reason, data: { reason: 'not_shared' } })
 		}
 		const described = describeCfRequest(command, request)
+		const lookup = LOOKUPS.get(command.command)
+		if (lookup) described.readOnly = true
 
 		if (input.dryRun === true) {
 			return { success: true, errors: [], messages: [], result: null, request: described, dryRun: true }
 		}
 
-		const lookup = LOOKUPS.get(command.command)
 		const response = await sendCfRequest(apiKey, command, request, { lookup })
 		const user = event.context.user
 		// Keep the redaction marker out of the log's own body field.
@@ -108,7 +111,6 @@ export default defineEventHandler(async (event) => {
 			userId: user?.id
 		}
 		// A change made here can affect any page's cached reads, so drop them all for this token.
-		if (lookup) described.readOnly = true
 		if (response?.success && command.method !== 'GET' && !lookup) {
 			invalidateCfCache({ apiKey })
 			if (command.command.startsWith('registrar ')) forgetRenewals()
@@ -122,7 +124,11 @@ export default defineEventHandler(async (event) => {
 			write('console', logText`${command.command}: ${lookup ? 'lookup failed' : 'Cloudflare refused it'}`, {
 				...outcome,
 				outcome: 'refused',
-				cfErrors: describeCfErrors(response)
+				cfErrors: lookup ? undefined : describeCfErrors(response),
+				cfErrorCodes:
+					lookup && Array.isArray(response?.errors)
+						? response.errors.map((error) => error?.code).filter(Number.isInteger)
+						: undefined
 			})
 		}
 		return { ...response, request: described }
