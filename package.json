@@ -19,13 +19,13 @@
 	"devDependencies": {
 		"@iconify-json/lucide": "^1.2.131",
 		"@types/node": "^24.13.4",
-		"eslint": "^10.10.0",
+		"eslint": "^10.15.0",
 		"eslint-config-prettier": "^10.1.8",
 		"eslint-plugin-prettier": "^5.5.6",
 		"eslint-plugin-unused-imports": "^4.4.1",
 		"eslint-plugin-vue": "^10.11.0",
 		"json5": "^2.2.3",
-		"nuxt": "^4.5.2",
+		"nuxt": "^4.6.4",
 		"prettier": "^3.9.6",
 		"prettier-plugin-tailwindcss": "^0.8.1"
 	},
@@ -33,7 +33,7 @@
 		"@cap.js/widget": "0.1.58",
 		"@nuxt/eslint": "^1.17.0",
 		"@nuxt/ui": "^4.11.1",
-		"@sentry/nuxt": "^11.10.0",
+		"@sentry/nuxt": "^11.11.0",
 		"@vueuse/core": "^14.4.0",
 		"ajv": "^8.20.0",
 		"minisearch": "^7.2.0",
@@ -41,7 +41,7 @@
 		"tailwindcss": "^4.3.3"
 	},
 	"engines": {
-		"node": "^22.13.0 || ^24.11.0 || >=26.0.0"
+		"node": "^22.22.3 || ^24.15.0 || >=26.0.0"
 	},
 	"overrides": {
 		"esbuild": "^0.28.2"

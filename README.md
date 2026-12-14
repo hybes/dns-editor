@@ -4,7 +4,7 @@ A self-hosted Cloudflare DNS control centre built with Nuxt 4 and Nuxt UI. It pr
 
 ## Requirements
 
-- Node.js `22.13+`, `24.11+`, or `26+`
+- Node.js `22.22.3+`, `24.15.0+`, or `26+`
 - npm 11+
 - A Cloudflare API token with access to the accounts, zones, and features you intend to manage
 - `OPENAI_API_KEY` only when using the optional AI DNS editor
