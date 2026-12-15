@@ -1,347 +1,431 @@
 <template>
 	<UModal
 		v-model:open="open"
-		title="AI editor"
-		:description="`Paste DNS setup instructions for ${zoneName || 'this zone'}. Nothing changes until you review the plan and apply it.`"
+		title="Check DNS"
+		:description="zoneName || 'DNS records'"
 		:dismissible="!applying"
 		:close="!applying"
-		:ui="{ content: 'sm:max-w-2xl' }"
+		:ui="{ content: 'sm:max-w-2xl', body: 'min-w-0', footer: 'flex-wrap justify-end gap-2' }"
 	>
 		<template #body>
-			<div class="flex flex-col gap-4">
-				<UFormField
-					label="Instructions"
-					name="ai-instructions"
-					description="Setup text from a provider’s help page or email. A, AAAA, CNAME, MX and TXT records are picked up."
-				>
-					<UTextarea
-						v-model="input"
-						:rows="6"
-						autoresize
-						:maxrows="14"
-						placeholder="Add a CNAME record for www that points to shops.example-host.net…"
-						:disabled="analysing || applying"
-						class="w-full"
+			<div ref="panel" class="grid min-w-0 grid-cols-1 gap-4 text-sm">
+				<div role="group" aria-label="Check type" class="bg-elevated flex gap-0.5 rounded-lg p-1">
+					<UButton
+						v-for="tab in tabs"
+						:key="tab.id"
+						class="min-h-10 grow justify-center px-1 max-sm:text-xs"
+						:variant="mode === tab.id ? 'solid' : 'ghost'"
+						:color="mode === tab.id ? 'primary' : 'neutral'"
+						:aria-pressed="mode === tab.id"
+						:disabled="applying"
+						:label="tab.label"
+						@click="switchMode(tab.id)"
 					/>
-				</UFormField>
+				</div>
 
-				<UAlert
-					v-if="notice"
-					role="alert"
-					:color="notice.color"
-					variant="subtle"
-					:icon="notice.icon"
-					:title="notice.title"
-					:description="notice.description"
-				/>
+				<form
+					v-if="mode === 'instructions' || mode === 'record'"
+					class="grid grid-cols-1 gap-3"
+					@submit.prevent="check()"
+				>
+					<UFormField
+						v-if="mode === 'instructions'"
+						:label="aiAvailable ? 'Question or provider instructions' : 'Provider instructions'"
+						name="instructions"
+					>
+						<UTextarea
+							v-model="input"
+							:rows="3"
+							autoresize
+							:maxrows="6"
+							:maxlength="20000"
+							class="w-full"
+							:disabled="applying"
+							:placeholder="
+								aiAvailable
+									? 'Check my email DNS, or paste records to compare…'
+									: 'TXT  @  &quot;value&quot;'
+							"
+						/>
+					</UFormField>
+					<template v-else>
+						<div class="flex gap-3">
+							<UFormField label="Type" name="type"
+								><USelect v-model="record.type" :items="CHECK_TYPES" :disabled="applying" class="w-30"
+							/></UFormField>
+							<UFormField label="Name" name="name" class="min-w-0 grow"
+								><UInput
+									v-model="record.name"
+									class="w-full"
+									required
+									:disabled="applying"
+									autocapitalize="none"
+									:spellcheck="false"
+									placeholder="@"
+							/></UFormField>
+						</div>
+						<div class="flex gap-3">
+							<UFormField v-if="record.type === 'MX'" label="Priority" name="priority"
+								><UInput
+									v-model="record.priority"
+									type="number"
+									:min="0"
+									:max="65535"
+									:required="!!record.content"
+									:disabled="applying"
+									class="w-25"
+							/></UFormField>
+							<UFormField class="min-w-0 grow" label="Expected value" name="content" hint="Optional">
+								<UTextarea
+									v-model="record.content"
+									:rows="1"
+									autoresize
+									:maxrows="4"
+									:maxlength="4096"
+									class="w-full"
+									:disabled="applying"
+									:placeholder="placeholders[record.type]"
+									autocapitalize="none"
+									:spellcheck="false"
+								/>
+							</UFormField>
+						</div>
+					</template>
+					<UButton
+						class="justify-self-end"
+						color="neutral"
+						variant="outline"
+						icon="i-lucide-search"
+						:label="plan ? 'Recheck' : 'Check'"
+						type="submit"
+						:disabled="!ready || busy"
+						:loading="checking"
+					/>
+				</form>
 
-				<section v-if="plan" aria-labelledby="ai-plan-heading" class="flex flex-col gap-3">
-					<div>
-						<h3 id="ai-plan-heading" class="text-highlighted text-sm font-semibold">Proposed changes</h3>
-						<p v-if="plan.summary" class="text-default mt-1 text-sm">{{ plan.summary }}</p>
-						<p class="text-muted mt-1 text-sm">{{ countsLabel }}</p>
+				<div v-if="outcomes.length" role="status" class="space-y-1">
+					<div v-for="row in outcomes" :key="row.key" class="flex flex-wrap items-center gap-2">
+						<UBadge :color="row.success ? 'success' : 'error'" variant="subtle">{{
+							row.success ? 'Applied' : row.uncertain ? 'Unconfirmed' : 'Not applied'
+						}}</UBadge>
+						<span class="font-mono text-xs break-all">{{ row.type }} {{ row.name }} {{ row.content }}</span>
+						<span v-if="!row.success" class="text-error text-xs">{{ row.message }}</span>
 					</div>
-
+				</div>
+				<UAlert v-if="notice" color="error" variant="subtle" :title="notice" role="alert" />
+				<div v-if="checking" class="space-y-3 py-3" role="status">
+					<p>
+						{{
+							outcomes.length
+								? 'Rechecking Cloudflare and public DNS…'
+								: 'Checking Cloudflare and public DNS…'
+						}}
+					</p>
+					<UProgress aria-label="Checking DNS" size="xs" />
+				</div>
+				<template v-if="plan">
+					<div role="status" class="text-muted flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+						<span
+							>{{ plural(plan.recordCount, 'record') }} {{ plan.partial ? 'loaded' : 'in Cloudflare' }} ·
+							{{ new Date(plan.checkedAt).toLocaleTimeString('en-GB') }}</span
+						>
+						<UBadge v-if="!canEdit" color="neutral" variant="subtle">Read only</UBadge>
+						<span v-if="attention" class="text-warning">{{ attention }} to review</span>
+					</div>
 					<UAlert
 						v-if="plan.warnings.length"
 						color="warning"
 						variant="subtle"
-						icon="i-lucide-triangle-alert"
-						title="Check these before applying"
-					>
-						<template #description>
-							<ul class="list-disc space-y-1 ps-4">
-								<li v-for="warning in plan.warnings" :key="warning">{{ warning }}</li>
-							</ul>
-						</template>
-					</UAlert>
-
-					<ul v-if="plan.records.length" class="divide-default border-default divide-y border-y">
-						<li v-for="item in plan.records" :key="item.key" class="flex min-w-0 flex-col gap-1 py-3">
-							<div class="flex min-w-0 flex-wrap items-center gap-2">
-								<UBadge :color="ACTIONS[item.action]?.color || 'neutral'" variant="subtle" size="sm">
-									{{ ACTIONS[item.action]?.label || item.action }}
-								</UBadge>
-								<UBadge
-									:color="getRecordTypeColor(item.type)"
-									variant="outline"
-									size="sm"
-									class="font-mono"
-								>
-									{{ item.type }}
-								</UBadge>
-								<span class="text-highlighted min-w-0 text-sm font-medium break-all">
-									{{ item.displayName }}
-								</span>
-							</div>
-							<p class="text-default font-mono text-xs break-all">
-								<span v-if="item.priority !== null" class="text-muted">{{ item.priority }}&nbsp;</span
-								>{{ item.content }}
-							</p>
-							<p v-if="item.action === 'update' && item.existingContent" class="text-muted text-xs">
-								Replaces <span class="font-mono break-all">{{ item.existingContent }}</span>
-							</p>
-							<p class="text-muted text-xs">{{ item.reason }}</p>
-							<p v-if="failures[item.key]" class="text-error flex items-start gap-1.5 text-xs">
-								<UIcon name="i-lucide-circle-x" class="mt-px size-3.5 shrink-0" aria-hidden="true" />
-								<span>Not applied: {{ failures[item.key] }}</span>
-							</p>
-						</li>
-					</ul>
-				</section>
-
-				<section v-if="applied.length" aria-labelledby="ai-applied-heading" class="flex flex-col gap-2">
-					<h3 id="ai-applied-heading" class="text-highlighted text-sm font-semibold">Applied</h3>
-					<ul class="flex flex-col gap-1">
-						<li v-for="item in applied" :key="item.key" class="flex min-w-0 items-center gap-2 text-sm">
-							<UIcon
-								name="i-lucide-circle-check"
-								class="text-success size-4 shrink-0"
-								aria-hidden="true"
+						:title="plan.warnings.join(' ')"
+					/>
+					<section v-if="plan.records.length" aria-labelledby="comparison">
+						<div class="flex items-center justify-between gap-2">
+							<h3 id="comparison" class="text-highlighted font-semibold">
+								{{ review ? 'Proposed changes' : 'Record comparison' }}
+							</h3>
+							<UButton
+								v-if="review && selectable.length > 1"
+								size="xs"
+								color="neutral"
+								variant="link"
+								:disabled="busy"
+								:label="selected.length === selectable.length ? 'Clear selection' : 'Select all'"
+								@click="selected = selected.length === selectable.length ? [] : selectable"
 							/>
-							<span class="text-muted">{{ ACTIONS[item.action]?.done }}</span>
-							<span class="text-default font-mono text-xs">{{ item.type }}</span>
-							<span class="text-default min-w-0 truncate">{{ item.displayName }}</span>
-						</li>
-					</ul>
-				</section>
+						</div>
+						<ul class="divide-default divide-y">
+							<li v-for="row in plan.records" :key="row.key" class="flex items-start gap-2 py-3">
+								<UCheckbox
+									v-if="review && selectable.includes(row.key)"
+									class="shrink-0 p-1"
+									size="lg"
+									:aria-label="`Select ${row.type} ${row.displayName} ${row.content}`"
+									:model-value="selected.includes(row.key)"
+									:disabled="busy"
+									@update:model-value="toggle(row.key, $event)"
+								/>
+								<div class="min-w-0 grow space-y-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<UBadge :color="actions[row.action].color" variant="subtle">{{
+											actions[row.action].label
+										}}</UBadge>
+										<span class="font-mono text-xs font-semibold break-all"
+											>{{ row.type }} {{ row.displayName }}</span
+										>
+										<span v-if="row.action === 'create'" class="text-muted text-xs"
+											>TTL {{ row.ttl === 1 ? 'Auto' : row.ttl
+											}}{{
+												row.proxied === undefined
+													? ''
+													: row.proxied
+														? ' · Proxied'
+														: ' · DNS only'
+											}}</span
+										>
+										<span v-else-if="row.existingProxied" class="text-muted text-xs">Proxied</span>
+									</div>
+									<p v-if="row.existingContent" class="text-muted text-xs">
+										Current <code class="break-all">{{ row.existingContent }}</code>
+									</p>
+									<p class="font-mono text-xs break-all whitespace-pre-wrap">
+										{{ row.priority === null ? '' : row.priority + ' ' }}{{ row.content }}
+									</p>
+									<p v-if="row.action !== 'exists'" class="text-muted text-xs">{{ row.reason }}</p>
+									<UButton
+										v-if="row.action === 'conflict' && row.existingRecordId"
+										color="neutral"
+										size="xs"
+										variant="link"
+										:to="recordPath(row.existingRecordId)"
+										label="View existing record"
+									/>
+								</div>
+							</li>
+						</ul>
+					</section>
+					<DnsCheckResults
+						:plan="plan"
+						:zone-id="zoneId"
+						:can-edit="canEdit"
+						:disabled="busy"
+						@target="target"
+					/>
+				</template>
 			</div>
 		</template>
-
 		<template #footer>
-			<div class="flex w-full flex-wrap items-center justify-between gap-2">
-				<UButton
-					v-if="input || plan"
-					color="neutral"
-					variant="ghost"
-					label="Clear"
-					:disabled="analysing || applying"
-					@click="reset"
-				/>
-				<span v-else />
-				<div class="flex flex-wrap justify-end gap-2">
-					<UButton
-						color="neutral"
-						variant="ghost"
-						:label="applied.length ? 'Close' : 'Cancel'"
-						:disabled="applying"
-						@click="open = false"
-					/>
-					<UButton
-						:color="plan ? 'neutral' : 'primary'"
-						:variant="plan ? 'outline' : 'solid'"
-						:label="plan ? 'Analyse again' : 'Analyse'"
-						:loading="analysing"
-						:disabled="!canAnalyse"
-						@click="analyse"
-					/>
-					<UButton
-						v-if="plan"
-						color="primary"
-						:label="applyLabel"
-						:loading="applying"
-						:disabled="!canApply"
-						@click="applyPlan"
-					/>
-				</div>
-			</div>
+			<span v-if="expired" role="status" class="text-warning me-auto text-sm">Review expired. Check again.</span>
+			<UButton
+				v-if="mode === 'zone' || mode === 'email'"
+				color="neutral"
+				variant="outline"
+				icon="i-lucide-refresh-cw"
+				:disabled="busy"
+				label="Recheck"
+				@click="check()"
+			/>
+			<UButton color="neutral" variant="ghost" label="Close" :disabled="applying" @click="open = false" />
+			<UButton
+				v-if="review"
+				:label="selected.length ? 'Apply ' + plural(selected.length, 'change') : 'Apply selected'"
+				:disabled="!selected.length || busy"
+				:loading="applying"
+				@click="apply"
+			/>
 		</template>
 	</UModal>
 </template>
 
 <script setup>
+import { CHECK_TYPES } from '#shared/utils/dnsTypes'
 const props = defineProps({
-	zoneId: {
-		type: String,
-		required: true
-	},
-	zoneName: {
-		type: String,
-		default: ''
-	}
+	zoneId: { type: String, required: true },
+	zoneName: { type: String, default: '' },
+	initial: { type: Object, required: true },
+	aiAvailable: Boolean,
+	canEdit: Boolean
 })
-
 const open = defineModel('open', { type: Boolean, default: false })
-
-// Only create and update can be applied; the other actions are shown so nothing in the
-// paste silently disappears.
-const ACTIONS = {
-	create: { label: 'Create', color: 'success', done: 'Created' },
-	update: { label: 'Update', color: 'warning', done: 'Updated' },
-	exists: { label: 'Already exists', color: 'neutral' },
-	conflict: { label: 'Conflict', color: 'error' }
+const tabs = computed(() => [
+	{ id: 'zone', label: 'Zone' },
+	{ id: 'email', label: 'Email' },
+	{ id: 'record', label: 'Record' },
+	{ id: 'instructions', label: props.aiAvailable ? 'AI editor' : 'Instructions' }
+])
+const placeholders = {
+	TXT: 'TXT value',
+	MX: 'mail.example.com',
+	CNAME: 'host.example.com',
+	A: '192.0.2.1',
+	AAAA: '2001:db8::1'
 }
-
+const actions = {
+	create: { color: 'primary', label: 'Missing' },
+	update: { color: 'warning', label: 'Change target' },
+	exists: { color: 'success', label: 'Exact match in Cloudflare' },
+	conflict: { color: 'warning', label: 'Conflict' },
+	unknown: { color: 'neutral', label: 'Unconfirmed' }
+}
 const { call } = useCfApi()
-const notify = useNotify()
-const { getRecordTypeColor } = useRecordTypes()
 const zoneRecords = useZoneRecords(() => props.zoneId)
-
+const recordPath = (id) => `/zones/${props.zoneId}/records/${id}`
+const panel = ref(null)
+const mode = ref('zone')
 const input = ref('')
-const plan = ref(null)
-const failures = ref({})
-const applied = ref([])
-const notice = ref(null)
-const analysing = ref(false)
+const blank = () => ({ type: 'TXT', name: '@', content: '', priority: '' })
+const record = ref(blank())
+const notice = ref('')
+const outcomes = ref([])
+const plan = shallowRef(null)
+const selected = ref([])
+const checking = ref(false)
 const applying = ref(false)
-
-const applyable = computed(() =>
-	(plan.value?.records || []).filter((item) => item.action === 'create' || item.action === 'update')
+const expired = ref(false)
+const busy = computed(() => checking.value || applying.value)
+const ready = computed(() =>
+	mode.value === 'instructions' ? input.value.trim() : mode.value !== 'record' || record.value.name.trim()
 )
-const canAnalyse = computed(() => Boolean(props.zoneId && input.value.trim()) && !analysing.value && !applying.value)
-const canApply = computed(() => applyable.value.length > 0 && !analysing.value && !applying.value)
-const applyLabel = computed(() => `Apply ${plural(applyable.value.length, 'change')}`)
-
-const countsLabel = computed(() => {
-	const records = plan.value?.records || []
-	const count = (action) => records.filter((item) => item.action === action).length
-	const conflicts = count('conflict')
-	const parts = [
-		[count('create'), 'to create'],
-		[count('update'), 'to update'],
-		[count('exists'), 'already in the zone'],
-		[conflicts, conflicts === 1 ? 'conflict' : 'conflicts']
-	]
-		.filter(([total]) => total > 0)
-		.map(([total, label]) => `${formatNumber(total)} ${label}`)
-	return parts.length ? parts.join(', ') : 'Nothing left to apply.'
-})
-
-const clearPlan = () => {
+const review = computed(() => props.canEdit && !expired.value && selectable.value.length && plan.value?.review)
+const selectable = computed(() =>
+	(plan.value?.records || []).filter((r) => ['create', 'update'].includes(r.action)).map((r) => r.key)
+)
+const attention = computed(
+	() =>
+		[...plan.value.findings, ...plan.value.checks].filter((r) => r.level === 'warning' || r.level === 'unknown')
+			.length
+)
+const toggle = (key, enabled) => {
+	selected.value = enabled ? [...selected.value, key] : selected.value.filter((k) => k !== key)
+}
+let revision = 0
+let expiry
+function clear() {
+	revision++
+	clearTimeout(expiry)
+	expired.value = false
+	checking.value = false
+	selected.value = []
 	plan.value = null
-	failures.value = {}
-	applied.value = []
-	notice.value = null
+	outcomes.value = []
+	notice.value = ''
 }
-
-const reset = () => {
+watch([record, input], clear, { deep: true, flush: 'sync' })
+onBeforeUnmount(clear)
+watch(open, (value) => {
+	clear()
+	if (!value) return
 	input.value = ''
-	clearPlan()
+	record.value = blank()
+	if (props.initial.record) target(props.initial.record, true)
+	else switchMode(props.initial.mode)
+})
+function switchMode(next) {
+	if (mode.value === next && (checking.value || plan.value)) return
+	clear()
+	mode.value = next
+	if (next === 'zone' || next === 'email') check()
+}
+function target(row, run = false) {
+	clear()
+	mode.value = 'record'
+	record.value = {
+		type: row.type,
+		name:
+			row.name === props.zoneName
+				? '@'
+				: row.name.split('.').slice(1).join('.') === props.zoneName
+					? row.name.split('.')[0]
+					: row.name,
+		content: row.content ?? '',
+		priority: row.priority ?? ''
+	}
+	if (run) check()
+	nextTick(() => {
+		panel.value?.scrollIntoView({ block: 'start' })
+		if (!run) panel.value?.querySelector('textarea')?.focus()
+	})
 }
 
-// A plan belongs to the text it came from, so editing the text discards it.
-watch(input, () => {
-	if (plan.value || notice.value || applied.value.length) clearPlan()
-})
-
-// The zone can change while the modal is closed, so reopening starts from a fresh analysis.
-watch(open, (isOpen) => {
-	if (!isOpen && !applying.value) clearPlan()
-})
-
-const analyse = async () => {
-	if (!canAnalyse.value) return
-	const submitted = input.value
-	analysing.value = true
-	clearPlan()
-
+async function check(compare) {
+	if (!open.value || checking.value || !ready.value) return
+	const previous = outcomes.value
+	const message = notice.value
+	clear()
+	if (compare) {
+		outcomes.value = previous
+		notice.value = message
+	}
+	checking.value = true
+	const id = revision
+	const params = compare
+		? { mode: 'compare', records: compare }
+		: mode.value === 'record'
+			? { mode: 'record', ...record.value }
+			: mode.value === 'instructions'
+				? { mode: 'instructions', input: input.value }
+				: { mode: mode.value }
 	try {
-		const response = await call(
-			'ai_dns_editor/plan',
-			{ currZone: props.zoneId, input: submitted },
-			{ fallback: 'Couldn’t analyse the instructions' }
-		)
-		if (input.value !== submitted) return
-
-		const result = response?.result || {}
-		const records = (result.records || []).map((item, index) => ({
-			...item,
-			key: `${index}:${item.type}:${item.name}`
-		}))
-
-		if (!records.length) {
-			notice.value = {
-				color: 'warning',
-				icon: 'i-lucide-search-x',
-				title: 'No records found',
-				description: result.warnings?.length
-					? result.warnings.join(' ')
-					: 'No A, AAAA, CNAME, MX or TXT records were found. Check the text includes record names and values.'
+		const response = await call('ai_dns_editor/plan', { currZone: props.zoneId, ...params })
+		if (id !== revision) return
+		const result = response.result
+		// A provider can acknowledge a change before its list endpoint catches up.
+		// Never offer that same change twice from the automatic recheck.
+		if (compare)
+			for (const row of result.records) {
+				if (
+					outcomes.value.some((o) => o.key === row.key && (o.success || o.uncertain)) &&
+					['create', 'update'].includes(row.action)
+				) {
+					row.action = 'unknown'
+					row.reason = 'Waiting for the record list to confirm this change. Recheck before retrying.'
+				}
 			}
-			return
-		}
-
-		plan.value = { summary: result.summary || '', warnings: result.warnings || [], records }
+		plan.value = result
+		if (plan.value.review)
+			expiry = setTimeout(
+				() => {
+					expired.value = true
+					selected.value = []
+				},
+				Math.max(0, plan.value.review.expires - Date.now())
+			)
 	} catch (error) {
-		if (input.value !== submitted) return
-		notice.value = {
-			color: 'error',
-			icon: 'i-lucide-circle-alert',
-			title: 'Couldn’t analyse the instructions',
-			description: describeError(error, 'Try again in a moment.')
-		}
+		if (id === revision)
+			notice.value = [notice.value, describeError(error, 'Couldn’t check DNS. Try again.')]
+				.filter(Boolean)
+				.join(' ')
 	} finally {
-		analysing.value = false
+		if (id === revision) checking.value = false
 	}
 }
-
-const applyPlan = async () => {
-	if (!canApply.value) return
-	const changes = applyable.value
+async function apply() {
+	if (!review.value || busy.value || !selected.value.length) return
+	const id = revision
+	const rows = plan.value.records
 	applying.value = true
-	notice.value = null
-
-	let outcome = null
+	let results
 	try {
-		const response = await call(
-			'ai_dns_editor/apply',
-			{ currZone: props.zoneId, changes },
-			{ fallback: 'Couldn’t apply the changes' }
-		)
-		outcome = response?.result
+		const response = await call('ai_dns_editor/apply', {
+			currZone: props.zoneId,
+			reviewId: review.value.id,
+			keys: selected.value
+		})
+		results = response.result.results
 	} catch (error) {
-		// When some changes fail the route still reports every change's result.
-		outcome = error?.response?.result || null
-		if (!outcome?.results) {
-			notice.value = {
-				color: 'error',
-				icon: 'i-lucide-circle-alert',
-				title: 'No changes were applied',
-				description: describeError(error, 'Try again in a moment.')
-			}
-			// The notice sits above the plan, which may be scrolled out of view.
-			notify.error('No changes were applied', error, 'Try again in a moment.')
-			applying.value = false
-			return
-		}
+		results = error.response?.result?.results
+		if (!results) notice.value = describeError(error, 'Couldn’t confirm the changes. Check again before retrying.')
+	} finally {
+		applying.value = false
 	}
-
-	const resultsByKey = new Map((outcome?.results || []).map((item) => [item.key, item]))
-	const succeeded = changes.filter((item) => resultsByKey.get(item.key)?.success)
-	const failed = changes.filter((item) => !resultsByKey.get(item.key)?.success)
-	const appliedKeys = new Set(succeeded.map((item) => item.key))
-
-	// Applied changes leave the plan, so pressing Apply again only retries what failed.
-	failures.value = Object.fromEntries(
-		failed.map((item) => [
-			item.key,
-			resultsByKey.get(item.key)?.message || 'Cloudflare didn’t report a result for this change'
-		])
-	)
-	applied.value = [...applied.value, ...succeeded]
-	plan.value = { ...plan.value, records: plan.value.records.filter((item) => !appliedKeys.has(item.key)) }
-	applying.value = false
-
-	if (succeeded.length) zoneRecords.refresh()
-
-	if (!failed.length) {
-		notify.success(`Applied ${plural(succeeded.length, 'change')} to ${props.zoneName || 'this zone'}`)
-		open.value = false
-		reset()
-		return
-	}
-
-	if (succeeded.length) {
-		notify.warning(
-			`Applied ${formatNumber(succeeded.length)} of ${formatNumber(changes.length)} changes`,
-			`${plural(failed.length, 'change')} failed. The reasons are listed in the AI editor.`
-		)
-		return
-	}
-
-	notify.error(
-		'No changes were applied',
-		`Cloudflare rejected ${failed.length === 1 ? 'the change' : `all ${formatNumber(failed.length)} changes`}. The reasons are listed under each one.`
+	zoneRecords.refresh()
+	if (id !== revision) return
+	panel.value?.scrollIntoView({ block: 'start' })
+	outcomes.value = (results || []).map((result) => ({
+		...result,
+		content: rows.find((row) => row.key === result.key)?.content
+	}))
+	await check(
+		rows.map(({ name, type, content, priority, ttl, proxied }) => ({ name, type, content, priority, ttl, proxied }))
 	)
 }
 </script>

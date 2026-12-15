@@ -46,13 +46,14 @@
 						/>
 					</UFieldGroup>
 					<UButton
-						v-if="!compact && aiAvailable && canEdit"
-						icon="i-lucide-clipboard-paste"
-						label="AI editor"
-						aria-label="AI editor"
+						icon="i-lucide-list-checks"
+						:label="isMobile ? undefined : 'Check DNS'"
+						aria-label="Check DNS"
+						title="Check DNS"
+						class="max-sm:size-10 max-sm:justify-center"
 						color="neutral"
 						variant="outline"
-						@click="aiOpen = true"
+						@click="openChecker('zone')"
 					/>
 					<UButton
 						v-if="canEdit"
@@ -667,7 +668,15 @@
 				</template>
 			</UModal>
 
-			<AiDnsEditorModal v-if="aiAvailable" v-model:open="aiOpen" :zone-id="zoneId" :zone-name="zoneName" />
+			<AiDnsEditorModal
+				:key="zoneId"
+				v-model:open="aiOpen"
+				:initial="aiInitial"
+				:ai-available="aiAvailable"
+				:can-edit="canEdit"
+				:zone-id="zoneId"
+				:zone-name="zoneName"
+			/>
 
 			<RecordScanSlideover v-model:open="scanOpen" :zone-id="zoneId" :zone-name="zoneName" />
 
@@ -686,7 +695,7 @@ import {
 	useLocalStorage,
 	useNow
 } from '@vueuse/core'
-import { PROPAGATION_TYPES } from '#shared/utils/dnsTypes'
+import { CHECK_TYPES, PROPAGATION_TYPES } from '#shared/utils/dnsTypes'
 
 const SORTABLE_COLUMNS = [
 	{ id: 'type', label: 'Type', slot: 'type-header' },
@@ -1204,6 +1213,13 @@ const rowActions = (row) => {
 			: { label: 'View details', icon: 'i-lucide-panel-right-open', to: editLink(record.id) },
 		{ label: 'Copy value', icon: 'i-lucide-copy', disabled: !row.value, onSelect: () => copyValue(row) }
 	]
+	if (!isWildcard && CHECK_TYPES.includes(record.type)) {
+		items.splice(1, 0, {
+			label: 'Check record',
+			icon: 'i-lucide-list-checks',
+			onSelect: () => openChecker('record', record)
+		})
+	}
 	// The stacked phone layout and a hidden Proxy column have no switch, so offer it here.
 	if (canEdit.value && record.proxiable && columnVisibility.value.proxied !== true) {
 		const proxied = proxiedState(record)
@@ -1478,16 +1494,15 @@ const moreItems = computed(() => {
 				onSelect: () => exportZone('download')
 			}
 		)
-		if (canEdit.value && aiAvailable.value) {
-			actions.push({
-				label: 'AI editor',
-				icon: 'i-lucide-clipboard-paste',
-				onSelect: () => {
-					aiOpen.value = true
-				}
-			})
-		}
 	}
+	actions.push(
+		{
+			label: aiAvailable.value ? 'AI editor' : 'Check instructions',
+			icon: 'i-lucide-clipboard-paste',
+			onSelect: () => openChecker('instructions')
+		},
+		{ label: 'Check email DNS', icon: 'i-lucide-mail-check', onSelect: () => openChecker('email') }
+	)
 	if (canEdit.value) {
 		actions.push(
 			{ label: 'Import zone file', icon: 'i-lucide-upload', onSelect: openImport },
@@ -1521,6 +1536,7 @@ const openScan = () => {
 
 // Results belong to one zone, so the panel doesn't stay open across a zone switch.
 watch(zoneId, () => {
+	aiOpen.value = false
 	scanOpen.value = false
 	manualCopyOpen.value = false
 	manualConfig.value = ''
@@ -1532,11 +1548,19 @@ watch(zoneId, () => {
 	clearSelection()
 })
 
-// AI editor: only offered when the server has an OpenAI key.
+// The local checker and provider table parser also work without an AI connection.
+const aiInitial = shallowRef({})
+const openChecker = (mode, record) => {
+	aiInitial.value = { mode, record }
+	aiOpen.value = true
+}
 
 const aiStatus = useState('dns-ai-editor-status', () => null)
 const aiAvailable = computed(() => aiStatus.value?.available === true)
 const aiOpen = ref(false)
+watch(panelOpen, (active) => {
+	if (active) aiOpen.value = false
+})
 
 onMounted(async () => {
 	if (aiStatus.value) return
@@ -1544,7 +1568,7 @@ onMounted(async () => {
 		const response = await call('ai_dns_editor/status', {})
 		aiStatus.value = response?.result || null
 	} catch {
-		// Leave the button hidden; the next visit asks again.
+		// Keep the local checks available.
 	}
 })
 </script>

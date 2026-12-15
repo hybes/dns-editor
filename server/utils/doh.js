@@ -83,6 +83,7 @@ export async function dohQuery({ resolver = 'cloudflare', name, type = 'A', time
 	try {
 		const response = await fetch(config.url(name, type), {
 			headers: config.headers,
+			redirect: 'error',
 			signal: controller.signal
 		})
 		if (!response.ok) {

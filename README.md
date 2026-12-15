@@ -48,6 +48,8 @@ The easiest way to get a token is to let the app make one. **Create a set-up tok
 - **Sharing** (`/sharing`) gives other DNS Manager accounts access to some of your domains, as described below.
 - **⌘K** (Ctrl+K) searches zones, pages, tools and actions.
 - **Records** are created and edited in a side panel over the table, so filters and scroll position stay put. A record's URL (`/zones/<zone>/records/<record>`) opens the same panel. **Scan for records** in the **More** menu, and in an empty zone, asks Cloudflare to look up common records at the domain's current DNS provider; nothing is added until you accept it.
+- **Check DNS** on Records reads the selected zone and checks mail policies, aliases and proxy settings. It compares up to 12 record sets through Google and Cloudflare public DNS and follows up to three external host aliases by looking up addresses for the original name. Use **Check record** on a row for a specific comparison. Resolver failures leave the answer unconfirmed.
+- **Record** and **Instructions** compare A, AAAA, CNAME, MX and TXT values without an AI key. With a key, **AI editor** can send free-form questions and pasted instructions to OpenAI to select read-only checks. The zone inventory and resolver answers stay out of the prompt. Only editors can select additions and alias target changes and press **Apply**. Reviews expire after ten minutes or on restart. The server checks for changes before applying and the page rechecks afterwards.
 
 Pages render in the browser (`ssr: false`); the Nitro server only serves the `/api` routes that proxy Cloudflare.
 

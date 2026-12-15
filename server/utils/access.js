@@ -16,7 +16,7 @@ const ROUTES = {
 	'/api/update_record': ['records', 'edit'],
 	'/api/patch_record': ['records', 'edit'],
 	'/api/import_zone': ['records', 'edit'],
-	'/api/ai_dns_editor/plan': ['records', 'edit'],
+	'/api/ai_dns_editor/plan': ['records', 'view'],
 	'/api/ai_dns_editor/apply': ['records', 'edit'],
 	'/api/delete_record': ['records', 'delete'],
 	'/api/rulesets': ['rules', 'view'],

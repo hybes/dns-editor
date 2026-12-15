@@ -31,6 +31,8 @@ const RECORD = 'f'.repeat(32)
 const ZONE_FILE = '; café\r\nexample.com.\t300\tIN\tA\t192.0.2.1\r\n'
 let exportBody = ZONE_FILE
 let recordsReply = null
+let dnsToolRequest = null
+let checkRows = null
 const CAP_SITE_KEY = 'e2esitekey'
 const CAP_SECRET = 'cap-secret-0123456789abcdefghij'
 
@@ -162,13 +164,30 @@ const cloudflare = createServer((req, res) => {
 					choices: [{ message: { role: 'assistant', content: JSON.stringify({ names }) } }]
 				})
 			}
-			if (input.response_format?.json_schema?.name !== 'dns_editor_plan') return refuse(res)
+			if (input.tools?.[0].function.name !== 'inspect_dns') return refuse(res)
+			dnsToolRequest = input
+			if (input.messages.at(-1).content === 'outage')
+				return send(res, 503, { error: { message: 'private provider error' } })
 			const plan = {
-				summary: 'Local test',
-				warnings: [],
-				records: [{ type: 'A', name: 'test', content: '192.0.2.2' }]
+				checks: ['email', 'write'],
+				records: [
+					{ type: 'TXT', name: '@', content: 'forged', priority: null },
+					{ type: 'A', name: 'other.test.', content: '192.0.2.1', priority: null },
+					{ type: 'TXT', name: '@', content: 'provider-code', priority: null }
+				]
 			}
-			return send(res, 200, { choices: [{ message: { role: 'assistant', content: JSON.stringify(plan) } }] })
+			return send(res, 200, {
+				choices: [
+					{
+						message: {
+							content: 'Added the SPF TXT record',
+							tool_calls: [
+								{ type: 'function', function: { name: 'inspect_dns', arguments: JSON.stringify(plan) } }
+							]
+						}
+					}
+				]
+			})
 		}
 		const capPath = url.pathname.match(/^\/cap\/([^/]+)\/siteverify$/)
 		if (capPath) {
@@ -244,6 +263,18 @@ const cloudflare = createServer((req, res) => {
 				if (match[1] === Z3) return refuse(res, 10000, 'Export refused')
 				res.writeHead(200, { 'content-type': match[1] === Z1 ? 'application/octet-stream' : 'text/plain' })
 				return res.end(exportBody)
+			}
+			if (checkRows && req.method === 'POST') {
+				if (requestBody.name.startsWith('fail.')) return refuse(res, 1010, 'Provider refused this record')
+				const added = { id: randomBytes(16).toString('hex'), ...requestBody }
+				checkRows.push(added)
+				return ok(res, added)
+			}
+			if (checkRows && req.method === 'PATCH') {
+				const row = checkRows.find((r) => r.id === match[2])
+				if (!row) return refuse(res)
+				Object.assign(row, requestBody)
+				return ok(res, row)
 			}
 			if (recordsReply && req.method === 'GET') return recordsReply(res, url)
 			if (req.method === 'DELETE' && match[2] === RECORD) {
@@ -387,7 +418,7 @@ const client = () => {
 
 try {
 	await new Promise((resolve) => cloudflare.listen(CF_PORT, '127.0.0.1', resolve))
-	app = spawn('node', ['.output/server/index.mjs'], {
+	app = spawn('node', ['--import', join(process.cwd(), 'scripts/mock-dns.mjs'), '.output/server/index.mjs'], {
 		env: {
 			...process.env,
 			NODE_ENV: 'test',
@@ -595,10 +626,207 @@ try {
 	)
 	const plan = await call(owner, 'ai_dns_editor/plan', { currZone: Z1, input: 'test 300 IN A 192.0.2.2' })
 	check(
-		'the AI editor prepares a plan with the installed SDK',
+		'the editor reads zone-file rows locally',
 		plan.json?.result?.records?.[0]?.name === 'test.example.com',
 		plan.text.slice(0, 250)
 	)
+	// Check, review and apply only to the local Cloudflare and DoH fixtures.
+	const spf = 'v=spf1 include:_spf.google.com ~all'
+	const table = '| Type | Name | Content |\n| --- | --- | --- |\n| TXT | @ | ' + spf + ' |'
+	const inspect = async (data) => (await call(owner, 'ai_dns_editor/plan', { currZone: Z1, ...data })).json?.result
+	const applyReview = (plan, keys = ['0'], extra = {}) =>
+		call(owner, 'ai_dns_editor/apply', { currZone: Z1, reviewId: plan?.review?.id, keys, ...extra })
+	const rr = (type, name, content, extra = {}) => ({
+		id: randomBytes(16).toString('hex'),
+		name: name ? name + '.example.com' : 'example.com',
+		type,
+		content,
+		...extra
+	})
+	const verification = rr('TXT', '', '"google-site-verification=test"')
+	checkRows = [
+		verification,
+		rr('MX', '', 'smtp.google.com', { priority: 10 }),
+		rr('TXT', 'bounce', '"v=spf1 include:amazonses.com ~all"'),
+		rr('MX', 'bounce', 'feedback-smtp.eu-west-1.amazonses.com', { priority: 10 }),
+		rr('CNAME', 'mailer._domainkey', 'key.dkim.amazonses.com'),
+		rr('TXT', '_dmarc', 'v=DMARC1; p=none'),
+		rr('CNAME', 'first', 'second.example.com'),
+		rr('CNAME', 'second', 'first.example.com'),
+		rr('A', 'www', '192.0.2.1'),
+		rr('NS', 'delegated', 'ns.host.test'),
+		rr('A', 'protected', '192.0.2.1', { proxied: true }),
+		...['ftp', 'empty', 'slow', 'split', 'working', 'proxy', 'service._domainkey'].map((host) =>
+			rr('CNAME', host, 'missing.host.test', { proxied: host === 'proxy' })
+		)
+	]
+	recordsReply = (res) => ok(res, checkRows, { result_info: { total_pages: 1, total_count: checkRows.length } })
+	const beforeDns = seen.length
+	const unsafe = await inspect({
+		input: 'TXT delegated value\nA protected 192.0.2.2\nTXT bad._domainkey v=DKIM1; p=\nCNAME www host.example.net'
+	})
+	check(
+		'delegations, mixed proxy settings, empty keys and alias conflicts need manual review',
+		unsafe.records.length === 4 && unsafe.records.every((row) => row.action === 'conflict') && !unsafe.review
+	)
+	const email = await inspect({ input: 'check my email DNS' })
+	const titles = email.findings.map((f) => f.title)
+	check(
+		'email checks distinguish Google MX, a missing default selector, DMARC and a separate SES sender',
+		titles.includes('Google Workspace MX') &&
+			titles.includes('Google DKIM selector unconfirmed') &&
+			titles.includes('DMARC · none') &&
+			titles.includes('Amazon SES · MAIL FROM') &&
+			titles.includes('Amazon SES · DKIM') &&
+			email.findings.some((f) => f.title === 'One SPF policy' && f.name === 'bounce.example.com') &&
+			!email.review
+	)
+	const zoneCheck = await inspect({ mode: 'zone' })
+	check(
+		'zone check detects loops and bounds public work',
+		zoneCheck.findings.some((f) => f.title === 'Alias loop') &&
+			zoneCheck.checks.some((row) => row.name === 'ftp.example.com' && row.detail.includes('NXDOMAIN')) &&
+			zoneCheck.checks.length <= 12 &&
+			zoneCheck.omittedChecks > 0 &&
+			!zoneCheck.review
+	)
+	for (const [name, expected] of Object.entries({
+		ftp: 'warning',
+		empty: 'info',
+		slow: 'unknown',
+		split: 'unknown',
+		working: 'ok',
+		proxy: 'info',
+		'service._domainkey': 'ok'
+	})) {
+		const result = await inspect({ mode: 'record', type: 'CNAME', name })
+		const alias = result.checks[0]
+		check(
+			'alias check · ' + name,
+			alias.level === expected &&
+				(['proxy', 'service._domainkey'].includes(name) ? !alias.addresses : !!alias.addresses) &&
+				(name !== 'ftp' || alias.detail.includes('NXDOMAIN')),
+			JSON.stringify(alias).slice(0, 200)
+		)
+	}
+	const draft = await inspect({ input: table + '\n| TXT | @ | extra |' })
+	check(
+		'SPF is proposed alongside verification, never described as applied',
+		draft.review?.id &&
+			draft.records[0].action === 'create' &&
+			draft.records[0].reason.includes('Keeps') &&
+			!JSON.stringify(draft).includes('Added') &&
+			!dnsToolRequest
+	)
+	check(
+		'two proposed SPF policies at one name both conflict',
+		!(await inspect({ input: table + '\nTXT @ v=spf1 -all' })).review
+	)
+	const batch = await inspect({
+		input: 'A www 192.0.2.2\nA www 192.0.2.3\nMX @ 20 alt1.aspmx.l.google.com\nCNAME self self.example.com'
+	})
+	check(
+		'multi-value A and MX are additive and a self-alias conflicts',
+		batch.records.map((r) => r.action).join() === 'create,create,create,conflict'
+	)
+	check(
+		'outside owners are rejected',
+		(await call(owner, 'ai_dns_editor/plan', { currZone: Z1, mode: 'record', name: 'other.test.', type: 'A' }))
+			.status === 400
+	)
+	check(
+		'secret-shaped input never reaches the AI',
+		(await call(owner, 'ai_dns_editor/plan', { currZone: Z1, input: 'api_key=do-not-send' })).status === 400 &&
+			!dnsToolRequest
+	)
+	const request = await inspect({
+		input: 'Please review TXT at @ with provider-code and check A other.test. 192.0.2.1'
+	})
+	check(
+		'AI can request bounded checks and compare literal data only',
+		request.tools.join() === 'email' &&
+			request.records.length === 1 &&
+			request.records[0].content === 'provider-code' &&
+			!JSON.stringify(request).includes('Added') &&
+			!JSON.stringify(dnsToolRequest).includes('verification=test') &&
+			!JSON.stringify(dnsToolRequest).includes(OWNER_TOKEN) &&
+			dnsToolRequest.tools.length === 1
+	)
+	check('AI failure offers manual checking without a review', !(await inspect({ input: 'outage' })).review)
+	check(
+		'raw writes and unknown selections refused',
+		(await applyReview(draft, ['0'], { changes: draft.records })).status === 400 &&
+			(await applyReview(draft, ['999'])).status === 409
+	)
+	check(
+		'a review cannot be reused in another zone',
+		(await applyReview(draft, ['0'], { currZone: Z2 })).status === 409
+	)
+	verification.modified_on = 'changed'
+	check('a changed zone invalidates a pending review', (await applyReview(draft)).status === 409)
+	check(
+		'checks and rejected reviews are entirely read-only',
+		seen.slice(beforeDns).every((row) => row.method === 'GET')
+	)
+	const current = await inspect({ input: table + '\n| TXT | @ | extra |' })
+	const applied = await applyReview(current)
+	check(
+		'apply writes only selected rows and preserves unrelated TXT',
+		applied.json?.result?.created === 1 &&
+			checkRows.at(-1).content === spf &&
+			checkRows.includes(verification) &&
+			!checkRows.some((r) => r.content === 'extra'),
+		applied.text.slice(0, 200)
+	)
+	check('apply cannot be replayed', (await applyReview(current)).status === 409)
+	checkRows.at(-1).content = '"v=spf1 include:" "_spf.google.com ~all"'
+	const exact = await inspect({ input: 'Does this record exist?\n' + table })
+	check('quoted, split TXT is an exact match on recheck', exact.records[0].action === 'exists' && !exact.review)
+	check(
+		'a different SPF is blocked',
+		(await inspect({ input: 'TXT @ v=spf1 -all' })).records[0].action === 'conflict'
+	)
+	const patch = await inspect({ mode: 'record', type: 'CNAME', name: 'proxy', content: 'new.host.test' })
+	const updated = await applyReview(patch)
+	check(
+		'confirmed alias change patches only its target',
+		updated.json?.result?.updated === 1 &&
+			seen.at(-1).method === 'PATCH' &&
+			Object.keys(seen.at(-1).body).join() === 'content' &&
+			checkRows.find((r) => r.name === 'proxy.example.com').proxied
+	)
+	const failed = await applyReview(await inspect({ input: 'TXT ok verified\nTXT fail refused' }), ['0', '1'])
+	check(
+		'partial writes report each outcome without retry',
+		failed.json.success === false &&
+			failed.json.result.created === 1 &&
+			failed.json.result.failed === 1 &&
+			failed.json.result.results[0].success &&
+			!failed.json.result.results[1].success &&
+			!failed.json.result.results[1].uncertain
+	)
+	const firstPage = Array.from({ length: 500 }, (_, i) => rr('A', 'a' + i, '192.0.2.1'))
+	recordsReply = (res, url) =>
+		ok(res, url.searchParams.get('page') === '2' ? checkRows : firstPage, {
+			result_info: { total_pages: 2, total_count: 500 + checkRows.length }
+		})
+	const large = await inspect({ input: table })
+	check(
+		'matches include records beyond page one',
+		large.recordCount > 500 && large.records[0].action === 'exists' && !large.review
+	)
+	recordsReply = (res, url) =>
+		url.searchParams.get('page') === '2'
+			? unreadablePage(res)
+			: ok(res, firstPage, { result_info: { total_pages: 2, total_count: 501 } })
+	const incomplete = await inspect({ input: table })
+	check(
+		'an incomplete inventory cannot produce a write',
+		incomplete.partial && !incomplete.review && incomplete.records[0].action === 'unknown'
+	)
+	recordsReply = null
+	checkRows = null
+
 	const beforeIdeas = seen.length
 	const brief = 'An app for writers'
 	const ideas = await call(mate, 'domain_ideas', {
@@ -902,6 +1130,11 @@ try {
 	check('shared zone says who shared it', mateZones[0]?.shared?.owner === 'ben')
 
 	// What the levels allow
+	check(
+		'the editing recipient cannot use the owner’s review',
+		(await call(mate, 'ai_dns_editor/apply', { currZone: Z1, reviewId: plan.json.result.review.id, keys: ['0'] }))
+			.status === 409
+	)
 	check('friend can list records (view)', (await call(mate, 'records', { currZone: Z1 })).json?.success)
 	const created = await call(mate, 'create_record', {
 		currZone: Z1,
@@ -1029,6 +1262,23 @@ try {
 		showPrices: true,
 		zones: [{ id: Z1 }]
 	})
+	const readonly = await call(mate, 'ai_dns_editor/plan', { currZone: Z1, input: table })
+	check(
+		'view access can compare but cannot apply',
+		readonly.json?.result?.records?.length === 1 &&
+			!readonly.json.result.review &&
+			(
+				await call(mate, 'ai_dns_editor/apply', {
+					currZone: Z1,
+					reviewId: plan.json.result.review.id,
+					keys: ['0']
+				})
+			).status === 403
+	)
+	check(
+		'checks respect shared zone scope',
+		(await call(mate, 'ai_dns_editor/plan', { currZone: Z2, mode: 'zone' })).status === 403
+	)
 	check(
 		'view access permits export',
 		(await call(mate, 'export_zone', { currZone: Z1 })).json?.result?.zoneFile === ZONE_FILE

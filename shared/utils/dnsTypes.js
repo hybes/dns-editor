@@ -23,3 +23,6 @@ export const LOOKUP_RECORD_TYPES = [
 
 // Propagation Check (plain DNS to each resolver and name server).
 export const PROPAGATION_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SOA', 'SRV', 'CAA', 'PTR']
+
+// DNS checker and reviewed record changes.
+export const CHECK_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT']

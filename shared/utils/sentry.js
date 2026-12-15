@@ -369,7 +369,6 @@ const BODY_ROUTES = new Set(
 		'r2_download',
 		'r2_adopt_bucket',
 		'registrar_register',
-		'ai_dns_editor/apply',
 		'ai_dns_editor/status',
 		'shares/list',
 		'shares/save',
