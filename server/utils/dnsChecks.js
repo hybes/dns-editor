@@ -15,6 +15,7 @@ import {
 
 const GOOGLE_MX = /^(?:smtp|(?:alt[1-4]\.)?aspmx\.l)\.google\.com$/
 const SES_MX = /^feedback-smtp\.[a-z0-9-]+\.amazonses\.com$/
+const SES_KEY = /\.dkim(?:\.[a-z0-9-]+)?\.amazonses\.com$/
 const MAX_QUERIES = 12
 const MAX_FINDINGS = 60
 const shown = (list) =>
@@ -23,11 +24,73 @@ const rrValue = (r) => (r.type === 'MX' ? `${r.priority} ${dnsValue('MX', r.cont
 const values = (list) => [...new Set(list)].sort()
 const valueOfAnswer = (type, v) => (type === 'MX' ? normaliseExpected(type, v) : dnsValue(type, v))
 
+// A TXT lookup at the original selector returns the CNAME and the provider's
+// answer together. Inspect only that chain, never an unrelated TXT or a URL.
+function selectorKey(response, alias) {
+	if (response.status === 'NXDOMAIN') return 'Destination missing'
+	const visited = new Set()
+	let owner = dnsHost(alias.data)
+	while (owner && visited.size < 12 && !visited.has(owner)) {
+		visited.add(owner)
+		const rows = response.answers.filter((row) => dnsHost(row.name) === owner)
+		const next = rows.find((row) => row.type === 'CNAME')
+		if (next) {
+			owner = dnsHost(next.data)
+			continue
+		}
+		const keys = rows.filter((row) => row.type === 'TXT')
+		if (!keys.length) return 'No TXT'
+		if (keys.length > 1) return 'Multiple TXT records'
+		const value = dnsValue('TXT', keys[0].data).trim()
+		if (!value) return 'Empty key'
+		const match = /(?:^|;)\s*p\s*=\s*([^;]*)/i.exec(value)
+		if (!match) return 'Missing p tag'
+		const key = match[1].replace(/\s+/g, '')
+		if (!key) return 'Empty key'
+		return /^[a-z0-9+/]+={0,2}$/i.test(key) ? 'Key present' : 'Invalid p tag'
+	}
+	return 'Unconfirmed'
+}
+
+function selectorVerdict(job, answers) {
+	const [a, b] = answers.map((r) => r.selectorKey)
+	if (!a || a !== b || a === 'Unconfirmed')
+		return {
+			level: 'unknown',
+			detail: 'The alias matches, but the resolvers could not confirm the same DKIM key status. Recheck before editing.'
+		}
+	if (a === 'Key present')
+		return {
+			level: 'ok',
+			detail: 'Both resolvers found a public key through the alias. Check a signed message to confirm use.'
+		}
+	if (a === 'Empty key' && SES_KEY.test(job.expected[0]))
+		return {
+			level: 'info',
+			detail: 'SES currently returns an empty key for this selector. This can be normal during rotation. Check the identity in SES before changing it.'
+		}
+	if (a === 'Empty key')
+		return {
+			level: 'info',
+			detail: 'The selector currently has an empty key. Check rotation and recent signed mail with the provider.'
+		}
+	if (a === 'Destination missing')
+		return {
+			level: 'warning',
+			detail: 'The DKIM alias is published, but both resolvers report a missing destination. Confirm the selector with your mail provider.'
+		}
+	return {
+		level: 'warning',
+		detail: 'The alias matches but the destination did not return one DKIM key. Check the selector with your mail provider.'
+	}
+}
+
 // DNS data is evidence only. No resolver, URL, host outside this zone, or command is
 // supplied by a model or followed from a TXT value.
 async function readPublic(query, name, type, resolver) {
 	const source = RESOLVERS[resolver].label
-	const response = await query({ resolver, name, type, timeoutMs: 2300 }).catch(() => null)
+	const selector = type === 'CNAME' && isSelector(name)
+	const response = await query({ resolver, name, type: selector ? 'TXT' : type, timeoutMs: 2300 }).catch(() => null)
 	if (
 		!response?.ok ||
 		response.truncated ||
@@ -48,6 +111,7 @@ async function readPublic(query, name, type, resolver) {
 		return { source, unknown: true, status: 'Alias', values: [alias.data] }
 	return {
 		source,
+		selectorKey: selector && alias ? selectorKey(response, alias) : undefined,
 		status: result.length ? 'Answered' : response.status === 'NXDOMAIN' ? 'NXDOMAIN' : 'No data',
 		values: result
 	}
@@ -89,6 +153,7 @@ function publicVerdict(job, answers, partial) {
 			level: 'warning',
 			detail: 'Public DNS differs from Cloudflare. Check delegation and cached answers before editing.'
 		}
+	if (job.type === 'CNAME' && isSelector(job.name) && expected.length === 1) return selectorVerdict(job, answers)
 	return { level: 'ok', detail: 'Both public resolvers match Cloudflare.' }
 }
 
@@ -363,7 +428,7 @@ export async function inspectDns({
 			const keys = rows.filter((r) => ['TXT', 'CNAME'].includes(r.type))
 			if (!keys.length) continue
 			selectors++
-			const ses = keys.some((r) => r.type === 'CNAME' && dnsHost(r.content).endsWith('.dkim.amazonses.com'))
+			const ses = keys.some((r) => r.type === 'CNAME' && SES_KEY.test(dnsHost(r.content)))
 			const sendgrid = keys.some((r) => r.type === 'CNAME' && dnsHost(r.content).endsWith('.sendgrid.net'))
 			const problem =
 				keys.length > 1 ||
@@ -487,6 +552,8 @@ export async function inspectDns({
 			job.expected.length &&
 			!inZone(job.expected[0], zone)
 		)
+			return 2
+		if (email && job.type === 'CNAME' && !job.indirect && isSelector(job.name) && SES_KEY.test(job.expected[0]))
 			return 2
 		return job.indirect ? 4 : 3
 	}

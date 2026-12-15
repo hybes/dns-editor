@@ -10,6 +10,9 @@
 				<span v-if="group.providers" class="text-muted mt-1 block text-sm font-normal">{{
 					group.providers
 				}}</span>
+				<span v-if="group.rotation" class="text-muted mt-1 block text-sm font-normal">{{
+					group.rotation
+				}}</span>
 			</summary>
 			<details
 				v-for="(item, index) in group.rows"
@@ -49,6 +52,7 @@
 						<template v-for="answer in evidence(item)" :key="answer.source">
 							<dt class="text-muted">{{ answer.source }}</dt>
 							<dd class="min-w-0">
+								<span v-if="answer.selectorKey" class="text-muted block">{{ answer.selectorKey }}</span>
 								<span v-if="!answer.values.length || answer.unknown">{{ answer.status }}</span>
 								<code
 									v-for="value in answer.values"
@@ -164,6 +168,14 @@ const groups = computed(() => {
 		const provider = row.title === 'DKIM selector' ? 'Other' : row.title.replace(' · DKIM', '')
 		providers.set(provider, (providers.get(provider) || 0) + 1)
 	}
+	const checkedKeys = checks.filter(
+		(row) => row.type === 'CNAME' && row.answers.every((a) => a.selectorKey) && !needsReview(row)
+	)
+	const emptySes = checkedKeys.filter(
+		(row) =>
+			row.answers.every((a) => a.selectorKey === 'Empty key') &&
+			selectors.some((s) => s.name === row.name && s.title === 'Amazon SES · DKIM')
+	).length
 	const warnings = [...findings, ...checks]
 		.filter(needsReview)
 		.sort((a, b) => Number(a.level === 'unknown') - Number(b.level === 'unknown'))
@@ -177,6 +189,11 @@ const groups = computed(() => {
 			title: 'DKIM selectors',
 			rows: selectors,
 			fold: true,
+			rotation: emptySes
+				? plural(emptySes, 'SES selector') +
+					(emptySes === 1 ? ' has' : ' have') +
+					' an empty key. This can be normal during rotation.'
+				: '',
 			providers: [...providers].map(([name, count]) => name + ' (' + count + ')').join(' · ')
 		},
 		{ title: 'Resolver answers', rows: checks.filter((item) => !needsReview(item)), fold: grouped }

@@ -17,9 +17,24 @@ globalThis.fetch = async (input, init) => {
 		if (type === 'MX') return answer(0, [record(15, '10 feedback-smtp.eu-west-1.amazonses.com.')])
 		if (type === 'TXT') return answer(0, [record(16, '"v=spf1 include:amazonses.com ~all"')])
 	}
-	if (/^sender\d+$/.test(host) && type === 'CNAME')
-		return answer(0, [record(5, 'key' + host.slice(6) + '.dkim.amazonses.com.')])
-	if (host === 'mailer' && type === 'CNAME') return answer(0, [record(5, 'key.dkim.amazonses.com.')])
+	if (name.includes('._domainkey.') && type === 'TXT') {
+		const target =
+			host === 'service'
+				? 'missing.host.test'
+				: host === 'mailer'
+					? 'key.dkim.amazonses.com'
+					: host.startsWith('sender')
+						? 'key' + host.slice(6) + '.dkim.amazonses.com'
+						: host + '.dkim.amazonses.com'
+		const alias = record(5, target + '.')
+		if (host === 'retired') return answer(3, [alias])
+		if (host === 'unresponsive') return answer(2)
+		const empty =
+			host === 'mailer' ||
+			(host.startsWith('sender') && Number(host.slice(6)) % 3 !== 0) ||
+			(host === 'disagree' && url.hostname === 'dns.google')
+		return answer(0, [alias, record(16, empty ? '"p="' : '"v=DKIM1; p=Zm9v" "YmFy"', target)])
+	}
 	if (['ftp', 'empty', 'slow', 'split', 'working', 'proxy', 'service'].includes(host)) {
 		const alias = record(5, 'missing.host.test.')
 		if (type === 'CNAME') return answer(0, [alias])

@@ -710,6 +710,9 @@ try {
 		rr('TXT', 'bounce', '"v=spf1 include:amazonses.com ~all"'),
 		rr('MX', 'bounce', 'feedback-smtp.eu-west-1.amazonses.com', { priority: 10 }),
 		rr('CNAME', 'mailer._domainkey', 'key.dkim.amazonses.com'),
+		...['retired', 'disagree', 'unresponsive'].map((name) =>
+			rr('CNAME', name + '._domainkey', name + '.dkim.amazonses.com')
+		),
 		rr('TXT', '_dmarc', 'v=DMARC1; p=none'),
 		rr('CNAME', 'first', 'second.example.com'),
 		rr('CNAME', 'second', 'first.example.com'),
@@ -805,6 +808,26 @@ try {
 			titles.includes('Amazon SES · DKIM') &&
 			email.findings.some((f) => f.title === 'One SPF policy' && f.name === 'bounce.example.com') &&
 			!email.review
+	)
+	const selectorResult = (name) => email.checks.find((item) => item.name === name + '._domainkey.example.com')
+	check(
+		'SES rotation is informational when both resolvers return empty keys',
+		selectorResult('mailer')?.level === 'info' && selectorResult('mailer').detail.includes('rotation')
+	)
+	check(
+		'a missing DKIM destination is distinct from rotation',
+		selectorResult('retired')?.level === 'warning' &&
+			selectorResult('retired').detail.includes('missing destination')
+	)
+	check(
+		'inconsistent or failed selector lookups stay unconfirmed',
+		selectorResult('disagree')?.level === 'unknown' && selectorResult('unresponsive')?.level === 'unknown'
+	)
+	check(
+		'DKIM answers use TXT from the selector chain, without disclosing key material',
+		selectorResult('service')?.level === 'ok' &&
+			selectorResult('service').answers.every((answer) => answer.selectorKey === 'Key present') &&
+			!trace.includes('Zm9v')
 	)
 	const zoneCheck = await inspect({ mode: 'zone' })
 	check(
