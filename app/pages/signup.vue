@@ -1,9 +1,5 @@
 <template>
 	<AuthShell title="Create a DNS Manager account">
-		<template #description>
-			Your account keeps your Cloudflare connections on this server, encrypted, so you can manage every account
-			and domain from one sign-in.
-		</template>
 		<form class="flex flex-col gap-4" novalidate @submit.prevent="submit">
 			<UFormField
 				label="Username"

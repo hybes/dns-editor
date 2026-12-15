@@ -1,39 +1,68 @@
 <template>
-	<UDashboardPanel id="zone-records">
+	<UDashboardPanel id="zone-records" class="@container/records" :ui="{ body: 'pt-3 sm:pt-4' }">
 		<template #header>
-			<UDashboardNavbar>
+			<UDashboardNavbar
+				:ui="{
+					root: 'h-auto min-h-(--ui-header-height) @max-[19rem]/records:flex-wrap @max-[19rem]/records:py-2',
+					left: '@max-[19rem]/records:w-full'
+				}"
+			>
 				<template #leading>
 					<UDashboardSidebarCollapse />
 				</template>
 
 				<template #title>
-					<span v-if="zoneName" class="truncate">{{ zoneName }}</span>
+					<span v-if="zoneName" class="truncate" :title="zoneName">{{ zoneName }}</span>
 					<span v-else-if="zoneLoading" class="bg-elevated block h-5 w-40 animate-pulse rounded-md">
 						<span class="sr-only">Loading zone</span>
 					</span>
 					<span v-else>DNS records</span>
+					<span v-if="zoneName" class="text-muted hidden shrink-0 gap-2 text-sm font-normal xl:flex">
+						<span aria-hidden="true" class="text-dimmed">/</span> DNS records
+					</span>
 				</template>
 
 				<template #right>
+					<UFieldGroup v-if="!compact">
+						<UButton
+							ref="copyButton"
+							icon="i-lucide-copy"
+							label="Copy zone config"
+							color="neutral"
+							variant="outline"
+							:loading="zoneAction === 'copy'"
+							:disabled="Boolean(zoneAction)"
+							@click="exportZone('copy')"
+						/>
+						<UButton
+							icon="i-lucide-download"
+							label="Export"
+							aria-label="Export zone file"
+							color="neutral"
+							variant="outline"
+							:loading="zoneAction === 'download'"
+							:disabled="Boolean(zoneAction)"
+							@click="exportZone('download')"
+						/>
+					</UFieldGroup>
 					<UButton
-						v-if="canEdit"
-						icon="i-lucide-plus"
-						label="Add record"
-						aria-label="Add record"
-						:to="createLink"
-						:ui="{ label: 'hidden sm:inline' }"
-					/>
-					<UButton
-						v-if="aiAvailable && canEdit"
+						v-if="!compact && aiAvailable && canEdit"
 						icon="i-lucide-clipboard-paste"
 						label="AI editor"
 						aria-label="AI editor"
 						color="neutral"
 						variant="outline"
-						:ui="{ label: 'hidden sm:inline' }"
 						@click="aiOpen = true"
 					/>
-					<UTooltip text="Refresh records">
+					<UButton
+						v-if="canEdit"
+						icon="i-lucide-plus"
+						:label="isMobile ? 'Add' : 'Add record'"
+						aria-label="Add record"
+						:to="createLink"
+						class="max-sm:min-h-10"
+					/>
+					<UTooltip v-if="!compact" text="Refresh records">
 						<UButton
 							icon="i-lucide-refresh-cw"
 							color="neutral"
@@ -45,50 +74,55 @@
 					</UTooltip>
 					<UDropdownMenu :items="moreItems" :content="{ align: 'end' }">
 						<UButton
+							ref="moreButton"
 							icon="i-lucide-ellipsis"
 							color="neutral"
 							variant="ghost"
 							aria-label="More record actions"
+							class="max-sm:size-10 max-sm:justify-center"
 						/>
 					</UDropdownMenu>
 				</template>
 			</UDashboardNavbar>
 
 			<UDashboardToolbar
+				ref="toolbar"
 				:ui="{
-					root: 'flex-wrap gap-2 py-2 overflow-visible',
-					left: 'w-full flex-wrap gap-2 sm:w-auto',
-					right: 'flex-wrap gap-2'
+					root: 'flex-wrap gap-x-3 gap-y-2 py-3 overflow-visible',
+					left: 'min-w-0 grow basis-72 gap-2 sm:max-w-lg @max-[19rem]/records:flex-col',
+					right: 'flex-wrap gap-x-3 gap-y-1'
 				}"
 			>
 				<template #left>
 					<UFormField
 						label="Search records"
 						name="record-search"
-						class="w-full sm:w-72"
-						:ui="{ labelWrapper: 'sr-only' }"
+						class="min-w-0 flex-1 @max-[19rem]/records:w-full"
+						:ui="{ labelWrapper: 'sr-only', container: 'mt-0' }"
 					>
 						<UInput
 							ref="searchField"
 							v-model="searchInput"
 							type="search"
 							icon="i-lucide-search"
-							placeholder="Search names, values, comments"
+							:placeholder="isMobile ? 'Search' : 'Search records'"
 							autocomplete="off"
+							autocapitalize="off"
+							:ui="{ base: 'max-sm:min-h-10 max-sm:pe-2' }"
 							:spellcheck="false"
 							class="w-full"
 							@update:model-value="commitSearch"
 						>
-							<template #trailing>
-								<UKbd value="/" class="hidden sm:inline-flex" />
+							<template v-if="!isMobile && !searchInput" #trailing>
+								<UKbd value="/" />
 							</template>
 						</UInput>
 					</UFormField>
 					<UFormField
 						label="Record types"
 						name="record-types"
-						class="w-full sm:w-48"
-						:ui="{ labelWrapper: 'sr-only' }"
+						class="w-32 shrink-0 sm:w-40 @max-[19rem]/records:w-full!"
+						:ui="{ labelWrapper: 'sr-only', container: 'mt-0' }"
 					>
 						<USelectMenu
 							:model-value="selectedTypes"
@@ -97,15 +131,22 @@
 							multiple
 							placeholder="All types"
 							:search-input="false"
-							class="w-full"
+							class="w-full max-sm:min-h-10"
+							:ui="{ content: 'min-w-40' }"
 							@update:model-value="setTypes"
-						/>
+						>
+							<template v-if="selectedTypes.length > 1" #default>
+								<span class="truncate" :title="selectedTypes.join(', ')">{{
+									plural(selectedTypes.length, 'type')
+								}}</span>
+							</template>
+						</USelectMenu>
 					</UFormField>
 				</template>
 
 				<template #right>
 					<template v-if="selectedRows.length">
-						<p class="text-highlighted text-sm tabular-nums">{{ selectionLabel }}</p>
+						<p class="text-highlighted text-sm tabular-nums" role="status">{{ selectionLabel }}</p>
 						<UButton
 							v-if="canSelectAllMatching"
 							color="neutral"
@@ -117,7 +158,8 @@
 							ref="clearSelectionButton"
 							color="neutral"
 							variant="ghost"
-							label="Clear selection"
+							label="Clear"
+							aria-label="Clear selection"
 							@click="clearSelectionFromToolbar"
 						/>
 						<UButton
@@ -131,16 +173,10 @@
 					</template>
 					<template v-else>
 						<p v-if="loaded" class="text-muted text-sm tabular-nums" aria-live="polite">
-							{{ countLabel }}<template v-if="quotaLabel"> · {{ quotaLabel }}</template>
+							{{ countLabel }}
 						</p>
-						<UDropdownMenu :items="columnItems" :content="{ align: 'end' }">
-							<UButton
-								icon="i-lucide-columns-3"
-								label="Columns"
-								color="neutral"
-								variant="outline"
-								class="hidden sm:inline-flex"
-							/>
+						<UDropdownMenu v-if="!compact" :items="columnItems" :content="{ align: 'end' }">
+							<UButton icon="i-lucide-columns-3" label="Columns" color="neutral" variant="outline" />
 						</UDropdownMenu>
 					</template>
 				</template>
@@ -215,7 +251,7 @@
 				]"
 			/>
 
-			<div v-if="loaded || !recordsError" class="flex min-h-80 flex-1 flex-col gap-3">
+			<div v-if="loaded || !recordsError" class="flex min-h-[min(12rem,32dvh)] flex-1 flex-col gap-3">
 				<UTable
 					v-model:row-selection="rowSelection"
 					:data="pageRows"
@@ -226,15 +262,21 @@
 					:meta="TABLE_META"
 					sticky="header"
 					caption="DNS records"
-					class="min-h-0 flex-1"
-					:ui="{ th: 'py-2', td: 'py-2.5' }"
+					class="ring-default min-h-0 rounded-xl ring"
+					:ui="{
+						thead: 'bg-muted',
+						th: 'px-3 py-2 first:ps-4 last:pe-3 @max-[19rem]/records:px-1!',
+						td: 'px-3 py-2.5 first:ps-4 last:pe-2 @max-[19rem]/records:px-1!',
+						tr: 'data-[selected=true]:bg-primary/8'
+					}"
 				>
 					<template v-for="column in SORTABLE_COLUMNS" :key="column.id" #[column.slot]>
 						<UButton
 							color="neutral"
 							variant="ghost"
 							size="sm"
-							class="text-highlighted -mx-2.5 font-semibold"
+							class="-mx-2.5 text-sm"
+							:class="sort.id === column.id ? 'text-highlighted' : 'text-toned'"
 							:label="column.label"
 							:trailing-icon="sortIcon(column.id)"
 							:aria-label="sortAriaLabel(column)"
@@ -263,13 +305,15 @@
 
 					<template #summary-cell="{ row }">
 						<div class="flex min-w-0 flex-col gap-1">
-							<div class="flex min-w-0 items-center gap-2">
+							<div class="flex min-w-0 items-center gap-2 @max-[19rem]/records:flex-wrap">
 								<NuxtLink
 									:to="editLink(row.original.id)"
 									:title="row.original.record.name"
 									class="text-highlighted focus-visible:outline-primary min-w-0 truncate rounded-sm font-medium hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
 								>
-									<span class="sr-only">Edit {{ row.original.type }} record </span>
+									<span class="sr-only"
+										>{{ canEdit ? 'Edit' : 'View' }} {{ row.original.type }} record
+									</span>
 									{{ row.original.displayName }}
 								</NuxtLink>
 								<UBadge
@@ -290,7 +334,7 @@
 									Proxied
 								</UBadge>
 							</div>
-							<p class="text-muted line-clamp-2 font-mono text-xs break-all">
+							<p class="text-muted line-clamp-2 font-mono text-[0.8125rem] break-all">
 								<span v-if="row.original.priority !== null" class="text-dimmed"
 									>{{ row.original.priority }}&nbsp;</span
 								>{{ row.original.value }}
@@ -305,13 +349,15 @@
 					</template>
 
 					<template #name-cell="{ row }">
-						<div class="flex max-w-56 min-w-0 flex-col xl:max-w-80">
+						<div class="flex min-w-0 flex-col">
 							<NuxtLink
 								:to="editLink(row.original.id)"
 								:title="row.original.record.name"
 								class="text-highlighted focus-visible:outline-primary truncate rounded-sm font-medium hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
 							>
-								<span class="sr-only">Edit {{ row.original.type }} record </span>
+								<span class="sr-only"
+									>{{ canEdit ? 'Edit' : 'View' }} {{ row.original.type }} record
+								</span>
 								{{ row.original.displayName }}
 							</NuxtLink>
 							<span
@@ -332,7 +378,10 @@
 							>
 								<span class="sr-only">Priority </span>{{ row.original.priority }}
 							</span>
-							<span class="text-default min-w-0 truncate font-mono" :title="row.original.value">
+							<span
+								class="text-default min-w-0 truncate font-mono text-[0.8125rem]"
+								:title="row.original.value"
+							>
 								{{ row.original.value }}
 							</span>
 							<UButton
@@ -341,7 +390,7 @@
 								color="neutral"
 								variant="ghost"
 								size="xs"
-								class="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+								class="text-dimmed ms-auto shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
 								:aria-label="`Copy value of ${row.original.label}`"
 								@click="copyValue(row.original)"
 							/>
@@ -390,6 +439,7 @@
 									color="neutral"
 									variant="ghost"
 									:aria-label="`Actions for ${row.original.label}`"
+									class="justify-center max-sm:size-10 @max-[19rem]/records:w-6!"
 								/>
 							</UDropdownMenu>
 						</div>
@@ -412,7 +462,10 @@
 					</template>
 				</UTable>
 
-				<div v-if="loaded && sortedRows.length" class="flex flex-wrap items-center justify-between gap-3">
+				<div
+					v-if="loaded && sortedRows.length > PAGE_SIZES[0]"
+					class="flex flex-wrap items-center justify-between gap-3"
+				>
 					<p class="text-muted text-sm tabular-nums">{{ rangeLabel }}</p>
 					<div class="flex flex-wrap items-center gap-3">
 						<UFormField
@@ -512,44 +565,76 @@
 			</UModal>
 
 			<UModal
+				v-model:open="manualCopyOpen"
+				title="Copy zone config"
+				description="Clipboard access was blocked."
+				:ui="{ content: 'sm:max-w-2xl' }"
+				@after:enter="selectConfig"
+				@after:leave="finishManualCopy"
+			>
+				<template #body>
+					<UTextarea
+						ref="configField"
+						:model-value="manualConfig"
+						:aria-label="zoneName ? `Zone file for ${zoneName}` : 'Zone file'"
+						readonly
+						:spellcheck="false"
+						:rows="12"
+						class="w-full"
+						:ui="{ base: 'font-mono text-sm' }"
+					/>
+				</template>
+				<template #footer>
+					<div class="flex w-full justify-end gap-2">
+						<UButton color="neutral" variant="outline" label="Select all" @click="selectConfig" />
+						<UButton label="Done" @click="manualCopyOpen = false" />
+					</div>
+				</template>
+			</UModal>
+
+			<UModal
 				v-model:open="importOpen"
 				title="Import zone file"
-				:description="`Add records to ${zoneName || 'this zone'} from a BIND zone file, such as one exported from another DNS provider.`"
+				:description="`Records will be added to ${zoneName || 'this zone'}.`"
 				:dismissible="!importing"
 				:close="!importing"
 				:ui="{ content: 'sm:max-w-xl' }"
 			>
 				<template #body>
 					<div class="flex flex-col gap-4">
-						<UFormField label="Zone file" name="zone-file-upload">
+						<UFormField
+							label="BIND zone file"
+							name="zone-file-upload"
+							:ui="{ labelWrapper: 'sr-only', container: 'mt-0' }"
+						>
 							<UFileUpload
 								v-model="importFile"
 								accept=".zone,.txt,.db,.bind,text/plain"
-								label="Drop a zone file here"
-								description="or choose one from your device"
+								label="Choose a BIND zone file"
+								:disabled="importing"
 								layout="list"
 								icon="i-lucide-file-up"
-								class="min-h-28 w-full"
+								class="w-full"
 							/>
 						</UFormField>
-						<UFormField
-							label="Zone file contents"
-							name="zone-file-contents"
-							description="Loaded from the file above, or paste the contents here."
-						>
+						<UFormField label="Zone file contents" name="zone-file-contents">
 							<UTextarea
 								v-model="importText"
+								:disabled="importing || readingFile"
+								:spellcheck="false"
+								autocapitalize="off"
+								autocomplete="off"
 								:rows="8"
 								placeholder="www 3600 IN A 192.0.2.1"
 								class="w-full"
-								:ui="{ base: 'font-mono text-xs' }"
+								:ui="{ base: 'font-mono text-sm' }"
 							/>
 						</UFormField>
 						<UCheckbox
 							v-model="importProxied"
 							name="zone-file-proxied"
-							label="Proxy imported records"
-							description="Cloudflare proxies the A, AAAA and CNAME records it can. Leave this off to import them as DNS only."
+							label="Proxy eligible A, AAAA and CNAME records"
+							:disabled="importing"
 						/>
 						<UAlert
 							v-if="importNotice"
@@ -575,7 +660,7 @@
 							icon="i-lucide-upload"
 							label="Import records"
 							:loading="importing"
-							:disabled="!importText.trim()"
+							:disabled="readingFile || !importText.trim()"
 							@click="importZone"
 						/>
 					</div>
@@ -593,7 +678,14 @@
 </template>
 
 <script setup>
-import { breakpointsTailwind, useBreakpoints, useDebounceFn, useLocalStorage, useNow } from '@vueuse/core'
+import {
+	breakpointsTailwind,
+	useBreakpoints,
+	useDebounceFn,
+	useElementSize,
+	useLocalStorage,
+	useNow
+} from '@vueuse/core'
 import { PROPAGATION_TYPES } from '#shared/utils/dnsTypes'
 
 const SORTABLE_COLUMNS = [
@@ -624,7 +716,7 @@ const RELATIVE_UNITS = [
 	['hour', 3_600],
 	['minute', 60]
 ]
-const TABLE_META = { class: { tr: 'group/row' } }
+const TABLE_META = { class: { tr: 'group/row hover:bg-accented/40 focus-within:bg-accented/40' } }
 // The record quota warning shows from this share of the limit.
 const QUOTA_WARNING_RATIO = 0.9
 const USAGE_REFRESH_DELAY_MS = 1_000
@@ -632,12 +724,12 @@ const USAGE_REFRESH_DELAY_MS = 1_000
 const columns = [
 	{ id: 'select', header: '', meta: { class: { th: 'w-10', td: 'w-10' } } },
 	{ id: 'summary', header: 'Record', meta: { class: { td: 'w-full max-w-0 whitespace-normal' } } },
-	{ id: 'type', header: 'Type' },
-	{ id: 'name', header: 'Name' },
-	{ id: 'value', header: 'Value', meta: { class: { td: 'w-full max-w-0 min-w-48' } } },
-	{ id: 'ttl', header: 'TTL' },
-	{ id: 'proxied', header: 'Proxy' },
-	{ id: 'modified', header: 'Modified' },
+	{ id: 'type', header: 'Type', meta: { class: { th: 'w-px' } } },
+	{ id: 'name', header: 'Name', meta: { class: { td: 'w-1/5 max-w-0' } } },
+	{ id: 'value', header: 'Value', meta: { class: { td: 'max-w-0 min-w-40' } } },
+	{ id: 'ttl', header: 'TTL', meta: { class: { th: 'w-px' } } },
+	{ id: 'proxied', header: 'Proxy', meta: { class: { th: 'w-px' } } },
+	{ id: 'modified', header: 'Modified', meta: { class: { th: 'w-36' } } },
 	{ id: 'actions', header: '', meta: { class: { th: 'w-12', td: 'w-12' } } }
 ]
 
@@ -678,10 +770,10 @@ watch(
 
 const refreshRecords = () => {
 	recordsApi.refresh()
+	if (loaded.value) refreshUsage(zoneId.value)
 	if (zoneError.value) zoneApi.refresh()
 }
 
-const typeList = new Intl.ListFormat(LOCALE, { type: 'disjunction' })
 const sentence = (text) => {
 	const value = String(text || '').trim()
 	return !value || /[.!?]$/.test(value) ? value : `${value}.`
@@ -841,7 +933,9 @@ const typeItems = computed(() => {
 const countLabel = computed(() =>
 	hasFilters.value
 		? `${formatNumber(sortedRows.value.length)} of ${plural(rows.value.length, 'record')}`
-		: plural(rows.value.length, 'record')
+		: quota.value?.used === rows.value.length && !partial.value
+			? `${formatNumber(quota.value.used)} of ${plural(quota.value.limit, 'record')}`
+			: plural(rows.value.length, 'record')
 )
 
 const rangeLabel = computed(() => {
@@ -886,9 +980,6 @@ watch(
 )
 
 const quota = computed(() => (usage.value?.zone === zoneId.value ? usage.value : null))
-const quotaLabel = computed(() =>
-	quota.value ? `${formatNumber(quota.value.used)} of ${formatNumber(quota.value.limit)} allowed` : ''
-)
 const quotaWarning = computed(() => {
 	const value = quota.value
 	if (!value || value.used < value.limit * QUOTA_WARNING_RATIO) return null
@@ -897,28 +988,20 @@ const quotaWarning = computed(() => {
 	if (value.used >= value.limit) {
 		return {
 			title: `${zone} has reached its limit of ${limit} records`,
-			description: 'Cloudflare refuses new records, including imported and scanned ones, until you delete some.'
+			description: 'Delete records before adding or importing more.'
 		}
 	}
 	return {
 		title: `${zone} is close to its record limit`,
-		description: `It has ${formatNumber(value.used)} of the ${limit} records Cloudflare allows. Once it reaches the limit, new records are refused, including imported and scanned ones.`
+		description: `${plural(value.limit - value.used, 'record')} remaining before new records are refused.`
 	}
 })
-
-const describeFilters = () => {
-	const types = selectedTypes.value.length ? typeList.format(selectedTypes.value) : ''
-	if (types && search.value) return `No ${types} records contain “${search.value}”.`
-	if (types) return `There are no ${types} records in ${zoneName.value || 'this zone'}.`
-	return `No names, values or comments contain “${search.value}”.`
-}
 
 const emptyState = computed(() => {
 	if (hasFilters.value) {
 		return {
 			icon: 'i-lucide-search-x',
-			title: 'No records match these filters',
-			description: describeFilters(),
+			title: 'No matching records',
 			actions: [
 				{
 					label: 'Clear filters',
@@ -936,8 +1019,6 @@ const emptyState = computed(() => {
 	return {
 		icon: 'i-lucide-list',
 		title: `${zoneName.value || 'This zone'} has no DNS records`,
-		description:
-			'Add a record, scan your current DNS provider for common records, or import a zone file exported from it.',
 		actions: [
 			{ label: 'Add record', icon: 'i-lucide-plus', to: createLink.value },
 			{
@@ -973,12 +1054,16 @@ const formatRelative = (timestamp) => {
 // Columns
 
 const isMobile = useBreakpoints(breakpointsTailwind).smaller('sm')
+// Use the available width after the resizable sidebar, even when the table hasn't loaded.
+const toolbar = useTemplateRef('toolbar')
+const { width: toolbarWidth } = useElementSize(toolbar)
+const compact = computed(() => (toolbarWidth.value ? toolbarWidth.value < 780 : isMobile.value))
 const hiddenColumns = useLocalStorage(STORAGE_KEYS.recordsHiddenColumns, [])
 const isHidden = (id) => Array.isArray(hiddenColumns.value) && hiddenColumns.value.includes(id)
 
 // Phones get one stacked column instead of crushed ones. Name and actions can't be hidden.
 const columnVisibility = computed(() => {
-	if (isMobile.value) {
+	if (compact.value) {
 		return {
 			select: canDelete.value,
 			summary: true,
@@ -1080,15 +1165,16 @@ const proxiedState = (record) =>
 
 const setProxied = async (row, value) => {
 	const { id } = row
+	const zone = zoneId.value
 	if (id in pendingProxy.value) return
 	pendingProxy.value = { ...pendingProxy.value, [id]: value }
 	try {
 		const response = await call(
 			'patch_record',
-			{ currZone: zoneId.value, currDnsRecord: id, patch: { proxied: value } },
+			{ currZone: zone, currDnsRecord: id, patch: { proxied: value } },
 			{ fallback: 'Cloudflare didn’t change the proxy setting' }
 		)
-		if (response?.result?.id) recordsApi.upsert(response.result)
+		if (response?.result?.id) recordsApi.upsert(response.result, zone)
 	} catch (error) {
 		notify.error(`Couldn’t turn the proxy ${value ? 'on' : 'off'} for ${row.displayName}`, error)
 	} finally {
@@ -1168,7 +1254,7 @@ const deleteTitle = computed(() =>
 )
 const deleteDescription = computed(
 	() =>
-		`Cloudflare removes ${deleteTargets.value.length === 1 ? 'it' : 'them'} from ${zoneName.value || 'this zone'} straight away. This can’t be undone.`
+		`This permanently removes ${deleteTargets.value.length === 1 ? 'the record' : 'these records'} from ${zoneName.value || 'this zone'}.`
 )
 const deleteButtonLabel = computed(() => {
 	const total = deleteTargets.value.length
@@ -1211,7 +1297,7 @@ const confirmDelete = async () => {
 	await Promise.all(Array.from({ length: Math.min(DELETE_CONCURRENCY, targets.length) }, worker))
 
 	// Removing them from the shared list also drops them from the selection; failures stay selected.
-	if (deleted.length) recordsApi.remove(deleted)
+	if (deleted.length) recordsApi.remove(deleted, zone)
 	deleting.value = false
 
 	const failedTargets = targets.filter((target) => failures[target.id])
@@ -1231,7 +1317,7 @@ const confirmDelete = async () => {
 		title: deleted.length
 			? `Deleted ${formatNumber(deleted.length)} of ${plural(targets.length, 'record')}`
 			: `Couldn’t delete ${targets.length === 1 ? 'this record' : plural(targets.length, 'record')}`,
-		description: `${failedTargets.length === 1 ? 'The record below is' : `The ${formatNumber(failedTargets.length)} records below are`} still in the zone${stillSelected ? ' and still selected' : ''}. Cloudflare’s reason is shown under each one.`
+		description: `${failedTargets.length === 1 ? 'The record below is' : `The ${formatNumber(failedTargets.length)} records below are`} still in the zone${stillSelected ? ' and still selected' : ''}.`
 	}
 }
 
@@ -1239,6 +1325,7 @@ const confirmDelete = async () => {
 
 const importOpen = ref(false)
 const importFile = ref(null)
+const readingFile = ref(false)
 const importText = ref('')
 const importProxied = ref(false)
 const importing = ref(false)
@@ -1250,21 +1337,27 @@ const openImport = () => {
 }
 
 watch(importFile, async (file) => {
-	if (!file) return
 	importNotice.value = null
+	importText.value = ''
+	readingFile.value = Boolean(file)
+	if (!file) return
 	try {
-		importText.value = await file.text()
+		const text = await file.text()
+		if (file === importFile.value) importText.value = text
 	} catch {
+		if (file !== importFile.value) return
 		importNotice.value = {
 			color: 'error',
 			title: 'Couldn’t read that file',
-			description: 'Choose a plain-text zone file, or paste its contents below.'
+			description: 'Choose a plain-text file or paste the records.'
 		}
+	} finally {
+		if (file === importFile.value) readingFile.value = false
 	}
 })
 
 const importZone = async () => {
-	if (!importText.value.trim() || importing.value) return
+	if (readingFile.value || !importText.value.trim() || importing.value) return
 	importing.value = true
 	importNotice.value = null
 	try {
@@ -1275,7 +1368,7 @@ const importZone = async () => {
 		)
 		const added = Number(response?.result?.recs_added) || 0
 		const parsed = Number(response?.result?.total_records_parsed) || 0
-		const title = `Added ${formatNumber(added)} of ${plural(parsed, 'parsed record')}`
+		const title = `Added ${formatNumber(added)} of ${plural(parsed, 'record')}`
 		recordsApi.refresh()
 
 		if (added > 0) {
@@ -1290,8 +1383,7 @@ const importZone = async () => {
 		importNotice.value = {
 			color: 'warning',
 			title,
-			description:
-				'Cloudflare read the file but didn’t add any records. Compare them with the table before importing again.'
+			description: 'Check for duplicate records before importing again.'
 		}
 	} catch (error) {
 		importNotice.value = {
@@ -1304,22 +1396,54 @@ const importZone = async () => {
 	}
 }
 
-const exporting = ref(false)
+const zoneAction = ref('')
+const manualCopyOpen = ref(false)
+const manualConfig = ref('')
+const copyButton = useTemplateRef('copyButton')
+const moreButton = useTemplateRef('moreButton')
+const configField = useTemplateRef('configField')
+const finishManualCopy = () => {
+	manualConfig.value = ''
+	const trigger = copyButton.value || moreButton.value
+	trigger?.$el?.focus()
+}
+const selectConfig = () => {
+	const field = configField.value?.textareaRef
+	field?.focus()
+	field?.select()
+}
 
-const exportZone = async () => {
-	if (exporting.value) return
-	exporting.value = true
+// Both actions use the full native export. A filtered or incomplete table isn't a zone file.
+const fetchZoneFile = async (zone) => {
+	const response = await call(
+		'export_zone',
+		{ currZone: zone },
+		{ fallback: 'Couldn’t load the zone file. Try again.' }
+	)
+	const file = response?.result?.zoneFile
+	if (typeof file !== 'string' || !file.trim()) throw new Error('No zone file was returned. Try again.')
+	if (zone !== zoneId.value) throw new Error('The selected zone changed.')
+	return file
+}
+
+const exportZone = async (action) => {
+	if (zoneAction.value) return
+	zoneAction.value = action
+	const zone = zoneId.value
+	const filename = `${zoneName.value || zone}.zone`
 	try {
-		const response = await call(
-			'export_zone',
-			{ currZone: zoneId.value },
-			{ fallback: 'Cloudflare couldn’t export this zone' }
-		)
-		const zoneFile = response?.result?.zoneFile
-		if (typeof zoneFile !== 'string') throw new Error('Cloudflare returned no zone file. Try again.')
-
-		const filename = `${zoneName.value || zoneId.value}.zone`
-		const url = URL.createObjectURL(new Blob([zoneFile], { type: 'text/plain' }))
+		const file = fetchZoneFile(zone)
+		if (action === 'copy') {
+			await notify.copy(file, 'Zone config', {
+				onBlocked: (text) => {
+					if (zone !== zoneId.value) return
+					manualConfig.value = text
+					manualCopyOpen.value = true
+				}
+			})
+			return
+		}
+		const url = URL.createObjectURL(new Blob([await file], { type: 'text/plain' }))
 		const link = document.createElement('a')
 		link.href = url
 		link.download = filename
@@ -1328,38 +1452,65 @@ const exportZone = async () => {
 		link.remove()
 		// Revoking in the same tick can cancel the download in some browsers.
 		setTimeout(() => URL.revokeObjectURL(url), 0)
-		notify.success(`Downloaded ${filename}`)
+		notify.success(`Downloading ${filename}`)
 	} catch (error) {
-		notify.error('Couldn’t export the zone file', error)
+		if (zone === zoneId.value)
+			notify.error(action === 'copy' ? 'Couldn’t copy the zone config' : 'Couldn’t export the zone file', error)
 	} finally {
-		exporting.value = false
+		zoneAction.value = ''
 	}
 }
 
-const moreItems = computed(() => [
-	[
-		...(canEdit.value
-			? [
-					{ label: 'Import zone file', icon: 'i-lucide-upload', onSelect: openImport },
-					{ label: 'Scan for records', icon: 'i-lucide-scan-search', onSelect: openScan }
-				]
-			: []),
-		{
-			label: exporting.value ? 'Exporting zone file…' : 'Export zone file',
-			icon: 'i-lucide-download',
-			disabled: exporting.value,
-			onSelect: exportZone
+const moreItems = computed(() => {
+	const actions = []
+	if (compact.value) {
+		actions.push(
+			{
+				label: 'Copy zone config',
+				icon: 'i-lucide-copy',
+				disabled: Boolean(zoneAction.value),
+				onSelect: () => exportZone('copy')
+			},
+			{
+				label: 'Export zone file',
+				icon: 'i-lucide-download',
+				disabled: Boolean(zoneAction.value),
+				onSelect: () => exportZone('download')
+			}
+		)
+		if (canEdit.value && aiAvailable.value) {
+			actions.push({
+				label: 'AI editor',
+				icon: 'i-lucide-clipboard-paste',
+				onSelect: () => {
+					aiOpen.value = true
+				}
+			})
 		}
-	],
-	[
+	}
+	if (canEdit.value) {
+		actions.push(
+			{ label: 'Import zone file', icon: 'i-lucide-upload', onSelect: openImport },
+			{ label: 'Scan for records', icon: 'i-lucide-scan-search', onSelect: openScan }
+		)
+	}
+	const tools = [
 		{
-			label: 'DNS lookup for this zone',
+			label: 'DNS lookup',
 			icon: 'i-lucide-text-search',
 			disabled: !zoneName.value,
 			to: { path: '/tools/dns-lookup', query: { name: zoneName.value, type: 'ALL', zone: zoneId.value } }
 		}
 	]
-])
+	if (compact.value)
+		tools.push({
+			label: 'Refresh records',
+			icon: 'i-lucide-refresh-cw',
+			disabled: loading.value,
+			onSelect: refreshRecords
+		})
+	return actions.length ? [actions, tools] : [tools]
+})
 
 // Record scan: looks for common records at the domain's current DNS provider.
 
@@ -1371,6 +1522,14 @@ const openScan = () => {
 // Results belong to one zone, so the panel doesn't stay open across a zone switch.
 watch(zoneId, () => {
 	scanOpen.value = false
+	manualCopyOpen.value = false
+	manualConfig.value = ''
+	importOpen.value = false
+	importFile.value = null
+	importText.value = ''
+	importProxied.value = false
+	importNotice.value = null
+	clearSelection()
 })
 
 // AI editor: only offered when the server has an OpenAI key.

@@ -354,8 +354,8 @@
 					<div class="flex flex-col gap-3 text-sm">
 						<p class="text-default">
 							The zone mode applies to all of
-							<span class="text-highlighted font-medium">{{ zoneName || 'this zone' }}</span
-							>, changing it from {{ zoneModeLabel(baselineValues.zone_mode) }} to
+							<span class="text-highlighted font-medium">{{ zoneName || 'this zone' }}</span>, changing it
+							from {{ zoneModeLabel(baselineValues.zone_mode) }} to
 							{{ zoneModeLabel(pendingChanges?.zone_mode) }}.
 						</p>
 						<p class="text-default">{{ zoneModeDescription(pendingChanges?.zone_mode) }}</p>

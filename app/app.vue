@@ -1,5 +1,5 @@
 <template>
-	<UApp>
+	<UApp :toaster="{ progress: false }">
 		<NuxtRouteAnnouncer />
 		<NuxtLoadingIndicator color="var(--ui-primary)" :height="2" />
 		<NuxtLayout>

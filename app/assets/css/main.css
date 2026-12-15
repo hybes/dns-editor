@@ -18,9 +18,21 @@
 	--ui-bg-elevated: white;
 	--ui-bg-accented: var(--ui-color-neutral-100);
 	--ui-bg-inverted: var(--ui-color-neutral-900);
+	--ui-text-muted: var(--ui-color-neutral-600);
+	--ui-text-dimmed: var(--ui-color-neutral-600);
+}
+
+:root:not(.dark) {
+	--ui-primary: var(--color-orange-800);
+	--ui-secondary: var(--ui-color-secondary-700);
+	--ui-success: var(--ui-color-success-800);
+	--ui-info: var(--ui-color-info-700);
+	--ui-warning: var(--ui-color-warning-800);
+	--ui-error: var(--ui-color-error-700);
 }
 
 .dark {
+	--ui-primary: var(--color-orange-400);
 	--ui-bg: #10141a;
 	--ui-bg-muted: #151a22;
 	--ui-bg-elevated: var(--ui-color-neutral-900);
@@ -79,6 +91,12 @@
 
 	::selection {
 		background: color-mix(in oklab, var(--ui-primary) 28%, transparent);
+	}
+}
+
+@media (forced-colors: active) {
+	:focus-visible {
+		outline: 2px solid Highlight !important;
 	}
 }
 

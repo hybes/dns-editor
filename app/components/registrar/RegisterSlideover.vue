@@ -341,8 +341,8 @@
 				<p v-if="canRegister && schema && total" class="text-default text-sm">
 					Registering <span class="font-mono break-all">{{ checkedDomain }}</span> for
 					{{ yearsText(years) }} costs
-					<span class="text-highlighted font-semibold tabular-nums">{{ money(total) }}</span
-					>. Cloudflare charges the account’s default payment method, and it can’t be refunded.
+					<span class="text-highlighted font-semibold tabular-nums">{{ money(total) }}</span>. Cloudflare
+					charges the account’s default payment method, and it can’t be refunded.
 				</p>
 				<div class="flex w-full flex-wrap justify-end gap-2">
 					<UButton

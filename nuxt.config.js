@@ -46,8 +46,9 @@ export default defineNuxtConfig({
 		silent: !uploadSourceMaps,
 		release: { create: false, finalize: false, setCommits: false },
 		sourcemaps: {
-			disable: !uploadSourceMaps,
-			filesToDeleteAfterUpload: ['.nuxt/dist/**/*.map', '.output/**/*.map']
+			injectDebugIds: uploadSourceMaps,
+			upload: uploadSourceMaps,
+			delete: true
 		},
 		errorHandler: () => {
 			console.warn('[GlitchTip] Source-map upload failed; continuing without source maps.')

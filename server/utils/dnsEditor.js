@@ -239,7 +239,13 @@ export async function fetchAllDnsRecords({ apiKey, zoneId, cacheTtl = 15000, fre
 			flags: { 'per-page': RECORDS_PER_PAGE, page },
 			cacheTtl,
 			fresh
-		}).catch(failureEnvelope)
+		})
+			.then((data) =>
+				data?.success && !Array.isArray(data.result)
+					? failureEnvelope({ message: 'Cloudflare didn’t return a list of records. Try again.' })
+					: data
+			)
+			.catch(failureEnvelope)
 
 	const first = await getPage(1)
 	if (!first?.success) {

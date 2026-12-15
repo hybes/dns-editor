@@ -16,8 +16,8 @@
 					<template v-if="notFound">
 						<p class="text-muted mt-3 text-pretty">
 							Nothing exists at
-							<code class="text-default font-mono text-sm wrap-anywhere">{{ path }}</code
-							>. The link may be incomplete, or the page may have moved.
+							<code class="text-default font-mono text-sm wrap-anywhere">{{ path }}</code>. The link may
+							be incomplete, or the page may have moved.
 						</p>
 					</template>
 					<template v-else>

@@ -125,8 +125,7 @@
 				/>
 				<span>
 					Asking the zone’s nameservers and {{ resolverCount }} public resolvers about
-					<span class="font-mono break-all">{{ pending.name }}</span
-					>. This can take up to 20 seconds.
+					<span class="font-mono break-all">{{ pending.name }}</span>. This can take up to 20 seconds.
 				</span>
 			</p>
 
@@ -166,8 +165,8 @@
 								</UBadge>
 							</p>
 							<p v-if="result.wildcard" class="text-muted mt-1 text-xs">
-								Checked through <span class="font-mono break-all">{{ result.queriedName }}</span
-								>, a name the wildcard covers.
+								Checked through <span class="font-mono break-all">{{ result.queriedName }}</span>, a
+								name the wildcard covers.
 							</p>
 						</div>
 						<div class="flex flex-wrap items-center gap-2">

@@ -287,8 +287,19 @@ const performRequest = async (request, canRetry = Boolean(request.lookup)) => {
 	}
 
 	if (!data) {
-		// Some deletes answer 204 with no body at all, which is still a success.
-		if (response.ok) return { success: true, errors: [], messages: [], result: null }
+		// A proxy error page with HTTP 200 isn't a successful read or write. Only
+		// acknowledge requests that can legitimately finish without a response body.
+		if (response.ok) {
+			if (
+				response.status === 204 ||
+				response.status === 205 ||
+				method === 'HEAD' ||
+				(method !== 'GET' && response.headers.get('content-length') === '0')
+			) {
+				return { success: true, errors: [], messages: [], result: null }
+			}
+			return errorEnvelope('Cloudflare didn’t return a valid response. Try again.')
+		}
 		return errorEnvelope(`HTTP Error: ${response.status}`)
 	}
 
@@ -414,6 +425,7 @@ export async function cfFetchRaw({ apiKey, method = 'GET', path, query = '', hea
 		}
 		noteResponse({ method, url: `${path}${query}`, response, data, started })
 		if (data?.errors?.length) return { success: false, errors: data.errors }
+		if (response.status >= 500) return errorEnvelope('Cloudflare is unavailable. Try again in a moment.')
 		return errorEnvelope(`HTTP Error: ${response.status}`)
 	}
 	const contentType = response.headers.get('content-type') || ''

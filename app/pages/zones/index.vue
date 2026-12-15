@@ -8,7 +8,7 @@
 				<template #right>
 					<UButton
 						icon="i-lucide-refresh-cw"
-						label="Reload"
+						label="Refresh"
 						color="neutral"
 						variant="outline"
 						:loading="loading"
@@ -21,7 +21,7 @@
 				<div class="flex w-full flex-wrap items-center gap-x-3 gap-y-2 py-2">
 					<UFormField
 						label="Search zones"
-						class="min-w-40 flex-1 sm:max-w-80"
+						class="min-w-32 flex-1 sm:max-w-80"
 						:ui="{ labelWrapper: 'sr-only', container: 'mt-0' }"
 					>
 						<UInput
@@ -29,7 +29,7 @@
 							v-model="search"
 							name="zone-search"
 							icon="i-lucide-search"
-							placeholder="Search zones"
+							placeholder="Search"
 							autocomplete="off"
 							:spellcheck="false"
 							enterkeyhint="go"
@@ -56,7 +56,7 @@
 						label="Sort zones"
 						:ui="{ labelWrapper: 'sr-only', container: 'mt-0' }"
 					>
-						<USelect v-model="sortBy" :items="SORT_ITEMS" class="w-36 sm:w-40" />
+						<USelect v-model="sortBy" :items="SORT_ITEMS" class="w-32 sm:w-40" />
 					</UFormField>
 					<p
 						v-if="loaded"
@@ -100,7 +100,9 @@
 				:loading="loading || !loaded"
 				:meta="TABLE_META"
 				caption="Zones"
-				:ui="{ td: 'py-3' }"
+				sticky="header"
+				class="ring-default rounded-xl ring"
+				:ui="{ th: 'py-3', td: 'py-3', thead: 'bg-muted' }"
 			>
 				<template #name-cell="{ row }">
 					<div class="min-w-0">
@@ -209,6 +211,9 @@
 					</span>
 				</template>
 
+				<template #open-header>
+					<span class="sr-only">Open zone</span>
+				</template>
 				<template #open-cell>
 					<UIcon name="i-lucide-chevron-right" class="text-dimmed block size-4" />
 				</template>
@@ -235,16 +240,11 @@
 				class="text-muted mt-3 flex flex-col gap-1 text-xs text-pretty"
 			>
 				<p v-if="registrations.denied.value">
-					Renewal dates come from Cloudflare Registrar, which your connections can’t read.
-					<ULink to="/connections" class="text-highlighted underline"
-						>Add a connection DNS Manager makes itself</ULink
-					>, with every permission it uses.
+					Renewal dates need Registrar access.
+					<ULink to="/connections" class="text-highlighted underline">Manage connections</ULink>
 				</p>
-				<p v-else-if="registrations.loading.value && !anyPrice">Loading renewal prices from Cloudflare…</p>
-				<p v-if="anyStandardPrice">
-					Renewal prices are Cloudflare’s current ones. Where Cloudflare doesn’t quote a domain itself, it’s
-					the price of a standard name on the same ending; premium names can cost more.
-				</p>
+				<p v-else-if="registrations.loading.value && !anyPrice">Loading renewal prices…</p>
+				<p v-if="anyStandardPrice">Standard renewal prices may differ for premium domains.</p>
 			</div>
 
 			<RegistrarConfirmModal
@@ -279,7 +279,7 @@ const SORT_ITEMS = [
 	{ label: 'Renewal date', value: 'renews' }
 ]
 const NOT_REGISTERED = 'Not registered with Cloudflare Registrar'
-const TABLE_META = { class: { tr: 'relative hover:bg-elevated/50 has-[a:focus-visible]:bg-elevated/50' } }
+const TABLE_META = { class: { tr: 'relative hover:bg-accented/40 has-[a:focus-visible]:bg-accented/40' } }
 
 const route = useRoute()
 const router = useRouter()
@@ -469,8 +469,7 @@ const emptyState = computed(() => {
 	if (term.value && zones.value.length) {
 		return {
 			icon: 'i-lucide-search-x',
-			title: `No zones match “${search.value.trim()}”`,
-			description: 'Search looks at the domain, status, plan and account.',
+			title: 'No matching zones',
 			actions: [
 				{
 					label: 'Clear search',
@@ -484,9 +483,8 @@ const emptyState = computed(() => {
 	}
 	return {
 		icon: 'i-lucide-globe',
-		title: 'Your connections can’t see any zones',
-		description:
-			'Give a connection’s token Zone: Read access to the zones you manage, add another connection, or add a site to your Cloudflare account.',
+		title: 'No zones available',
+		description: 'Check that your connection has Zone Read access.',
 		actions: [
 			{
 				label: 'Open connections',

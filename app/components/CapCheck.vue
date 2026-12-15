@@ -57,11 +57,9 @@ const onSolve = (event) => {
 	token.value = event.detail?.token || ''
 }
 
-// Runs after a submission and when a token expires. The widget (0.1.58) puts its label back but
-// leaves the button's aria-label saying it's checked, so screen readers would hear a stale state.
+// The widget resets its visible and accessible labels on submission and expiry.
 const onReset = () => {
 	token.value = ''
-	widget.value?.shadowRoot?.querySelector('[part="trigger"]')?.setAttribute('aria-label', VERIFY_LABEL)
 }
 
 // Codes about the visitor's own browser (WebAssembly or workers blocked, an automated browser)

@@ -85,8 +85,7 @@ export function useZoneRecords(zoneIdSource) {
 	const markEdited = (id) => edits.set(id, (edits.get(id) || 0) + 1)
 
 	// Apply a record returned by a create or update without a round trip.
-	const upsert = (record) => {
-		const id = zoneId.value
+	const upsert = (record, id = zoneId.value) => {
 		if (!id || !record?.id || !cache.value?.[id]) return
 		markEdited(id)
 		const items = cache.value[id].items
@@ -95,8 +94,7 @@ export function useZoneRecords(zoneIdSource) {
 			index === -1 ? [...items, record] : items.map((item, i) => (i === index ? record : item))
 	}
 
-	const remove = (recordIds) => {
-		const id = zoneId.value
+	const remove = (recordIds, id = zoneId.value) => {
 		if (!id || !cache.value?.[id]) return
 		markEdited(id)
 		const drop = new Set(Array.isArray(recordIds) ? recordIds : [recordIds])

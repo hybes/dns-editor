@@ -25,8 +25,7 @@
 			<p class="text-default text-sm">{{ meta.explanation }}</p>
 			<p v-if="actionText" class="text-default text-sm">{{ actionText }}</p>
 			<p v-if="confirmationSentTo" class="text-default text-sm">
-				Cloudflare sent a confirmation to <span class="font-mono break-all">{{ confirmationSentTo }}</span
-				>.
+				Cloudflare sent a confirmation to <span class="font-mono break-all">{{ confirmationSentTo }}</span>.
 			</p>
 			<p v-if="current.error?.message" class="text-error text-sm">
 				{{ current.error.message }}

@@ -23,8 +23,8 @@
 			</p>
 			<template v-if="auth.user.value">
 				<p class="text-muted text-sm">
-					You’re signed in as <span class="text-default">{{ auth.user.value.username }}</span
-					>. Accepting adds the domains to your list.
+					You’re signed in as <span class="text-default">{{ auth.user.value.username }}</span>. Accepting adds
+					the domains to your list.
 				</p>
 				<UAlert
 					v-if="error"

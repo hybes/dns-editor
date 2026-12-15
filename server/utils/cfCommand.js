@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { isDeepStrictEqual } from 'node:util'
 import Ajv from 'ajv'
 import { createError } from 'h3'
@@ -480,8 +481,29 @@ export function describeCfRequest(command, request) {
 export async function sendCfRequest(apiKey, command, request, { cacheTtl = 0, fresh = false, timeout, lookup } = {}) {
 	const { method, path, query, headers } = request
 	if (command.output === 'raw') {
-		const raw = await cfFetchRaw({ apiKey, method, path, query, headers, body: request.body, timeout })
+		// A BIND export is text even when served as an octet-stream attachment. Decode it
+		// here for both Records and Console, leaving genuinely binary downloads alone.
+		const zoneFile = command.command === 'dns records export'
+		const raw = await cfFetchRaw({
+			apiKey,
+			method,
+			path,
+			query,
+			headers,
+			body: request.body,
+			timeout,
+			as: zoneFile ? 'buffer' : undefined
+		})
 		if (!raw.success) return raw
+		if (zoneFile) {
+			const text = isUtf8(raw.buffer) ? raw.buffer.toString('utf8') : ''
+			// Don't save an empty response, a proxy error page or a JSON error as a backup.
+			const first = text.trimStart()[0]
+			if (!first || '<{['.includes(first) || text.includes('\0')) {
+				return { success: false, errors: [{ message: 'Cloudflare didn’t return a zone file. Try again.' }] }
+			}
+			return { success: true, errors: [], messages: [], result: { contentType: raw.contentType, text } }
+		}
 		const { success: _success, ...result } = raw
 		return { success: true, errors: [], messages: [], result }
 	}

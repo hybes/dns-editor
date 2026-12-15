@@ -140,8 +140,7 @@
 								Create a token in Cloudflare<span class="sr-only"> (opens in a new tab)</span>
 							</UButton>
 							<p class="text-pretty">
-								It fills in <span class="text-default">{{ templateSummary }}</span
-								>.
+								It fills in <span class="text-default">{{ templateSummary }}</span>.
 							</p>
 						</div>
 					</li>

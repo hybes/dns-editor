@@ -29,6 +29,8 @@ const Z4 = '4'.repeat(32)
 const BUCKET = `dm-${Z1}`
 const RECORD = 'f'.repeat(32)
 const ZONE_FILE = '; café\r\nexample.com.\t300\tIN\tA\t192.0.2.1\r\n'
+let exportBody = ZONE_FILE
+let recordsReply = null
 const CAP_SITE_KEY = 'e2esitekey'
 const CAP_SECRET = 'cap-secret-0123456789abcdefghij'
 
@@ -126,6 +128,16 @@ const cloudflare = createServer((req, res) => {
 	req.on('data', (chunk) => (raw += chunk))
 	req.on('end', () => {
 		const url = new URL(req.url, 'http://x')
+		if (url.pathname === '/v1/chat/completions') {
+			const input = JSON.parse(raw)
+			if (input.response_format?.json_schema?.name !== 'dns_editor_plan') return refuse(res)
+			const plan = {
+				summary: 'Local test',
+				warnings: [],
+				records: [{ type: 'A', name: 'test', content: '192.0.2.2' }]
+			}
+			return send(res, 200, { choices: [{ message: { role: 'assistant', content: JSON.stringify(plan) } }] })
+		}
 		const capPath = url.pathname.match(/^\/cap\/([^/]+)\/siteverify$/)
 		if (capPath) {
 			let capBody = null
@@ -183,12 +195,28 @@ const cloudflare = createServer((req, res) => {
 					)
 				: refuse(res, 7003, 'Could not route')
 		}
+		if (path === `/zones/${Z1}/dns_records/import` && req.method === 'POST') {
+			const form = new Request(url, { method: 'POST', headers: req.headers, body: raw })
+			form.formData()
+				.then(async (fields) => {
+					const file = fields.get('file')
+					if ((await file?.text()) !== ZONE_FILE || fields.get('proxied') !== 'false') return refuse(res)
+					ok(res, { recs_added: 1, total_records_parsed: 1 })
+				})
+				.catch(() => refuse(res))
+			return
+		}
 		if ((match = path.match(/^\/zones\/(\w+)\/dns_records(?:\/(\w+))?$/))) {
 			if (!canSee(match[1])) return refuse(res)
 			if (req.method === 'GET' && match[2] === 'export') {
 				if (match[1] === Z3) return refuse(res, 10000, 'Export refused')
 				res.writeHead(200, { 'content-type': match[1] === Z1 ? 'application/octet-stream' : 'text/plain' })
-				return res.end(ZONE_FILE)
+				return res.end(exportBody)
+			}
+			if (recordsReply && req.method === 'GET') return recordsReply(res, url)
+			if (req.method === 'DELETE' && match[2] === RECORD) {
+				res.writeHead(204)
+				return res.end()
 			}
 			if (req.method === 'GET')
 				return ok(res, [{ id: RECORD, type: 'A', name: 'example.com', content: '192.0.2.1' }], {
@@ -337,6 +365,8 @@ try {
 			NUXT_DATA_DIR: dataDir,
 			NUXT_TOKEN_KEY: randomBytes(32).toString('base64'),
 			CLOUDFLARE_API_BASE: `http://127.0.0.1:${CF_PORT}/client/v4`,
+			NUXT_OPENAI_API_KEY: 'local-test-only',
+			OPENAI_BASE_URL: `http://127.0.0.1:${CF_PORT}/v1`,
 			NUXT_PUBLIC_CAP_SITE_KEY: CAP_SITE_KEY,
 			NUXT_PUBLIC_CAP_API_ENDPOINT: `http://127.0.0.1:${CF_PORT}/cap/${CAP_SITE_KEY}/`,
 			NUXT_CAP_SECRET_KEY: CAP_SECRET
@@ -485,6 +515,56 @@ try {
 	check(
 		'a refused export keeps Cloudflare’s error',
 		refusedExport.status === 502 && refusedExport.json?.message === 'Export refused'
+	)
+	const consoleExport = await call(owner, 'cf/run', { command: 'dns records export', zone: Z1 })
+	check('Console shows the same BIND text', consoleExport.json?.result?.text === ZONE_FILE)
+	for (const [kind, body] of Object.entries({
+		empty: '',
+		html: '<html>Unavailable</html>',
+		json: '{"success":false}',
+		binary: 'bad\0data',
+		encoding: Buffer.from([0xff])
+	})) {
+		exportBody = body
+		const response = await call(owner, 'export_zone', { currZone: Z1 })
+		check(
+			`invalid export is never offered as a zone file (${kind})`,
+			response.status === 502 && !response.json?.result?.zoneFile
+		)
+	}
+	exportBody = ZONE_FILE
+	const imported = await call(owner, 'import_zone', { currZone: Z1, zoneFile: ZONE_FILE })
+	check('import sends the file and DNS-only setting as multipart fields', imported.json?.result?.recs_added === 1)
+	recordsReply = (res) => ok(res, null)
+	check(
+		'a missing record list is refused',
+		(await call(owner, 'records', { currZone: Z1, fresh: true })).json?.success === false
+	)
+	const unreadablePage = (res) => res.end('<html>Unavailable</html>')
+	recordsReply = unreadablePage
+	check(
+		'an unreadable DNS list isn’t an empty zone',
+		(await call(owner, 'records', { currZone: Z1, fresh: true })).json?.success === false
+	)
+	recordsReply = (res, url) =>
+		url.searchParams.get('page') === '2'
+			? unreadablePage(res)
+			: ok(res, [{ id: RECORD }], { result_info: { total_pages: 2 } })
+	const partialList = await call(owner, 'records', { currZone: Z1, fresh: true })
+	check(
+		'an unreadable later page leaves the list marked incomplete',
+		partialList.json?.partial && partialList.json.result?.length === 1
+	)
+	recordsReply = null
+	check(
+		'a delete without a response body still succeeds',
+		(await call(owner, 'delete_record', { currZone: Z1, currDnsRecord: RECORD })).json?.success
+	)
+	const plan = await call(owner, 'ai_dns_editor/plan', { currZone: Z1, input: 'test 300 IN A 192.0.2.2' })
+	check(
+		'the AI editor prepares a plan with the installed SDK',
+		plan.json?.result?.records?.[0]?.name === 'test.example.com',
+		plan.text.slice(0, 250)
 	)
 	const denied = { code: 10000, message: 'Authentication error' }
 	const billingDenied = { code: 1171, message: 'billable-usage.api.resource.insufficient_permissions' }
@@ -751,6 +831,7 @@ try {
 		(await call(mate, 'delete_record', { currZone: Z1, currDnsRecord: RECORD })).status === 403
 	)
 	check('friend can’t use the unshared zone', (await call(mate, 'records', { currZone: Z2 })).status === 403)
+	check('friend can’t export an unshared zone', (await call(mate, 'export_zone', { currZone: Z2 })).status === 403)
 	check(
 		'friend can’t change zone settings',
 		(await call(mate, 'update_ssl', { currZone: Z1, value: 'full' })).status === 403
@@ -866,6 +947,14 @@ try {
 		showPrices: true,
 		zones: [{ id: Z1 }]
 	})
+	check(
+		'view access permits export',
+		(await call(mate, 'export_zone', { currZone: Z1 })).json?.result?.zoneFile === ZONE_FILE
+	)
+	check(
+		'view access refuses import',
+		(await call(mate, 'import_zone', { currZone: Z1, zoneFile: ZONE_FILE })).status === 403
+	)
 	check(
 		'files allowed once given, on the zone’s own bucket',
 		(

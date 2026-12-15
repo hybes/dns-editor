@@ -15,9 +15,8 @@ export default defineEventHandler(async (event) => {
 
 		const result = await cfCommand({ apiKey: body.apiKey, command: 'dns records export', zone: zoneId })
 
-		// A BIND file is UTF-8 even when Cloudflare labels it as a binary download.
-		const { text, base64 } = result.result || {}
-		const zoneFile = typeof base64 === 'string' ? Buffer.from(base64, 'base64').toString('utf8') : text
+		// The shared command decodes BIND attachments for both Records and Console.
+		const zoneFile = result.result?.text
 		if (!result.success || typeof zoneFile !== 'string') {
 			throw createError({
 				statusCode: 502,

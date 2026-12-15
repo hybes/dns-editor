@@ -3,13 +3,15 @@
 		<UDashboardSidebar
 			id="app"
 			v-model:open="sidebarOpen"
+			role="complementary"
+			aria-label="Sidebar"
 			collapsible
 			resizable
 			:min-size="14"
 			:default-size="16"
 			:max-size="24"
-			class="bg-elevated/40"
-			:ui="{ footer: 'lg:border-t lg:border-default' }"
+			class="bg-muted"
+			:ui="{ header: 'border-b border-default', footer: 'lg:border-t lg:border-default' }"
 		>
 			<template #header="{ collapsed }">
 				<NuxtLink
@@ -24,9 +26,15 @@
 			</template>
 
 			<template #default="{ collapsed }">
-				<UDashboardSearchButton :collapsed="collapsed" class="ring-default bg-transparent" />
+				<UDashboardSearchButton :collapsed="collapsed" class="ring-default bg-default" />
 
-				<UNavigationMenu :collapsed="collapsed" :items="primaryLinks" orientation="vertical" tooltip />
+				<UNavigationMenu
+					aria-label="Main"
+					:collapsed="collapsed"
+					:items="primaryLinks"
+					orientation="vertical"
+					tooltip
+				/>
 
 				<div class="flex flex-col gap-1">
 					<ZoneSwitcher
@@ -36,6 +44,7 @@
 					/>
 					<UNavigationMenu
 						v-if="zoneLinks.length"
+						aria-label="Zone"
 						:collapsed="collapsed"
 						:items="zoneLinks"
 						orientation="vertical"
@@ -45,13 +54,20 @@
 
 				<UNavigationMenu
 					v-if="accountLinks.length"
+					aria-label="Account"
 					:collapsed="collapsed"
 					:items="accountLinks"
 					orientation="vertical"
 					tooltip
 				/>
 
-				<UNavigationMenu :collapsed="collapsed" :items="toolLinks" orientation="vertical" tooltip />
+				<UNavigationMenu
+					aria-label="Tools"
+					:collapsed="collapsed"
+					:items="toolLinks"
+					orientation="vertical"
+					tooltip
+				/>
 			</template>
 
 			<template #footer="{ collapsed }">

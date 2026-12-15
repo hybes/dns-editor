@@ -13,7 +13,7 @@
 		class="w-full"
 		:content="{ align: 'start' }"
 		:ui="{ content: 'min-w-64' }"
-		aria-label="Switch zone"
+		:aria-label="zoneName ? `Switch zone, ${zoneName}` : 'Choose a zone'"
 		@update:model-value="switchTo"
 	/>
 </template>

@@ -121,8 +121,7 @@
 											<time
 												:datetime="new Date(state.expiresAt).toISOString()"
 												:title="formatDate(state.expiresAt, 'full')"
-												>{{ remainingLabel(state) }}</time
-											>.
+												>{{ remainingLabel(state) }}</time>.
 										</p>
 										<p v-if="formatDate(state.modifiedOn)" class="text-muted text-xs">
 											Last changed

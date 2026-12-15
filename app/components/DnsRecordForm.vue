@@ -4,7 +4,7 @@
 			<legend class="sr-only">Record details</legend>
 
 			<div class="flex items-end gap-2">
-				<UFormField label="Type" :description="typeDef.help" class="min-w-0 flex-1">
+				<UFormField label="Type" class="min-w-0 flex-1">
 					<USelect v-model="state.type" :items="typeItems" class="w-full" />
 				</UFormField>
 				<UDropdownMenu :items="presetMenu" :content="{ align: 'end' }">
@@ -171,7 +171,13 @@
 						class="w-full"
 					/>
 				</UFormField>
-				<UFormField v-if="state.type === 'MX'" label="Priority" required :error="errorFor('priority')">
+				<UFormField
+					v-if="state.type === 'MX'"
+					label="Priority"
+					required
+					:error="errorFor('priority')"
+					help="Lowest first"
+				>
 					<UInput
 						v-model="state.priority"
 						type="number"
@@ -194,17 +200,12 @@
 						@update:model-value="(value) => (state.ttl = value)"
 					/>
 				</UFormField>
-				<UFormField
+				<USwitch
 					v-if="typeDef.proxiable"
-					label="Proxy status"
-					:help="
-						state.proxied
-							? 'Traffic passes through Cloudflare, which hides the origin address.'
-							: 'Resolvers get this record’s value directly.'
-					"
-				>
-					<USwitch v-model="state.proxied" label="Proxy through Cloudflare" />
-				</UFormField>
+					v-model="state.proxied"
+					label="Proxy through Cloudflare"
+					class="sm:mt-7"
+				/>
 			</div>
 
 			<UFormField label="Comment" hint="Optional">
@@ -339,7 +340,6 @@ const isWholeNumber = (value, max) => {
 
 const TYPES = {
 	A: {
-		help: 'Points the name at an IPv4 address.',
 		proxiable: true,
 		content: {
 			label: 'IPv4 address',
@@ -348,7 +348,6 @@ const TYPES = {
 		}
 	},
 	AAAA: {
-		help: 'Points the name at an IPv6 address.',
 		proxiable: true,
 		content: {
 			label: 'IPv6 address',
@@ -357,7 +356,6 @@ const TYPES = {
 		}
 	},
 	CNAME: {
-		help: 'Makes the name an alias of another hostname.',
 		proxiable: true,
 		content: {
 			label: 'Target',
@@ -367,7 +365,6 @@ const TYPES = {
 		}
 	},
 	MX: {
-		help: 'Sends email for the name to a mail server. Lower priorities are tried first.',
 		content: {
 			label: 'Mail server',
 			placeholder: 'mail.example.com',
@@ -376,7 +373,6 @@ const TYPES = {
 		}
 	},
 	NS: {
-		help: 'Delegates the name to other name servers.',
 		content: {
 			label: 'Name server',
 			placeholder: 'ns1.example.net',
@@ -384,15 +380,14 @@ const TYPES = {
 		}
 	},
 	TXT: {
-		help: 'Holds text, such as an SPF policy or a domain verification code.',
 		content: {
 			label: 'Content',
 			placeholder: 'v=spf1 include:_spf.example.com ~all',
 			check: (value) => (value.trim() ? '' : 'Enter the text value.')
 		}
 	},
-	SRV: { help: 'Tells clients which host and port provide a service.' },
-	CAA: { help: 'Limits which certificate authorities may issue certificates for the name.' }
+	SRV: {},
+	CAA: {}
 }
 
 const CAA_TAGS = [
@@ -472,8 +467,8 @@ const srvPreview = computed(() =>
 )
 
 const nameHelp = computed(() => {
-	if (!isSrv.value && state.value.name.trim()) return `Full name: ${recordName.value}`
-	return `Use @ for ${props.zoneName || 'the zone apex'}.`
+	if (!isSrv.value && state.value.name.trim()) return recordName.value
+	return `@ for ${props.zoneName || 'the zone apex'}`
 })
 
 const contentHint = computed(() =>
