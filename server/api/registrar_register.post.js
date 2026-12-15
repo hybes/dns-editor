@@ -6,6 +6,7 @@ import { describeCfErrors, invalidateCfCache } from '../utils/cfFetch'
 import { log, logText } from '../../shared/utils/log'
 import { normaliseSearchTerm } from '../utils/domainNames'
 import { readId } from '../utils/ids'
+import { forgetRenewals } from '../utils/renewals'
 
 // Registers a domain with Cloudflare Registrar. It's the one billable action in the app, so it
 // has its own route instead of going through /api/cf/run, and it follows cf's own
@@ -236,6 +237,7 @@ export default defineEventHandler(async (event) => {
 		if (created?.success) {
 			const path = await cfCommandPath('registrar registrations list', { account })
 			invalidateCfCache({ apiKey, paths: [path] })
+			forgetRenewals()
 			const status = created.result?.status || created.result?.state
 			log.info(
 				'registrar',

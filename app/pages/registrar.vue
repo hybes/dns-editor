@@ -14,7 +14,7 @@
 				</template>
 
 				<template #right>
-					<UTooltip v-if="accountId" text="Refresh registered domains">
+					<UTooltip v-if="accountId && !denied" text="Refresh registered domains">
 						<UButton
 							icon="i-lucide-refresh-cw"
 							color="neutral"
@@ -25,7 +25,14 @@
 						/>
 					</UTooltip>
 					<UButton
-						v-if="accountId"
+						v-if="denied"
+						label="Open Cloudflare"
+						:to="dashboardUrl"
+						target="_blank"
+						trailing-icon="i-lucide-arrow-up-right"
+					/>
+					<UButton
+						v-else-if="accountId"
 						icon="i-lucide-plus"
 						label="Register a domain"
 						@click="openRegister('')"
@@ -35,11 +42,6 @@
 		</template>
 
 		<template #body>
-			<p class="text-muted text-sm">
-				Domains registered with Cloudflare Registrar in the chosen account. Registering one here charges the
-				account’s default payment method, and it can’t be refunded.
-			</p>
-
 			<div class="flex flex-col gap-3 sm:flex-row sm:items-start">
 				<UFormField
 					label="Account"
@@ -58,7 +60,7 @@
 						class="w-full"
 					/>
 				</UFormField>
-				<UFormField v-if="accountId" label="Sort by" name="registrar-sort" class="sm:w-56">
+				<UFormField v-if="accountId && !denied" label="Sort by" name="registrar-sort" class="sm:w-56">
 					<USelect v-model="sortBy" :items="SORT_ITEMS" class="w-full" />
 				</UFormField>
 			</div>
@@ -72,7 +74,9 @@
 			/>
 
 			<template v-else>
+				<RegistrarAccessNotice v-if="denied" :account="accountId" :access="denied" @retry="refreshList" />
 				<AccountResourceTable
+					v-else
 					:data="list.items"
 					:columns="columns"
 					:loading="list.loading"
@@ -300,6 +304,7 @@
 
 			<RegistrarRegisterSlideover
 				v-if="accountId"
+				:key="accountId"
 				v-model:open="registerOpen"
 				:account="accountId"
 				:account-label="accountName"
@@ -324,6 +329,8 @@
 </template>
 
 <script setup>
+import { registrarDashboard } from '#shared/utils/cloudflare'
+
 // Cloudflare Registrar for one account: the registered domains with their expiry and
 // auto-renew, each domain's details and any workflow in progress, and registering a new domain.
 // The account lives in the URL (/registrar?account=<id>), and ?register=<domain> opens the
@@ -388,9 +395,7 @@ const accountItems = computed(() => {
 	return items
 })
 
-const dashboardUrl = computed(
-	() => `https://dash.cloudflare.com/${encodeURIComponent(accountId.value)}/domains/registrations`
-)
+const dashboardUrl = computed(() => registrarDashboard(accountId.value))
 
 useSeoMeta({ title: computed(() => (accountName.value ? `Registrar · ${accountName.value}` : 'Registrar')) })
 
@@ -433,6 +438,7 @@ const columns = [
 	}
 ]
 
+const denied = ref(null)
 const list = reactive({
 	items: [],
 	cursor: '',
@@ -447,6 +453,7 @@ let listToken = 0
 
 const resetList = () => {
 	listToken++
+	denied.value = null
 	Object.assign(list, {
 		items: [],
 		cursor: '',
@@ -475,6 +482,7 @@ const loadList = async ({ more = false } = {}) => {
 		list.moreError = ''
 	} else {
 		list.loading = true
+		denied.value = null
 		list.error = ''
 	}
 	try {
@@ -495,6 +503,7 @@ const loadList = async ({ more = false } = {}) => {
 		const message = describeError(error, 'Cloudflare didn’t return the registered domains')
 		if (more) list.moreError = message
 		else {
+			denied.value = error.response?.registrarAccess || null
 			list.error = message
 			list.cursor = ''
 			list.loaded = true

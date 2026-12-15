@@ -67,11 +67,8 @@
 						<UButton
 							size="sm"
 							icon="i-lucide-badge-check"
-							:to="{
-								path: '/registrar',
-								query: { ...(account ? { account } : {}), register: item.name }
-							}"
 							:aria-label="`Register ${item.name} with Cloudflare`"
+							@click="emit('buy', item.name)"
 						>
 							Register
 						</UButton>
@@ -125,14 +122,13 @@ const props = defineProps({
 	endings: { type: Array, default: () => [] }
 })
 
-const emit = defineEmits(['add-ending'])
+const emit = defineEmits(['buy', 'add-ending'])
 
 const BATCH = 20
 const CONCURRENCY = 4
 const PAGE_SIZE = 100
 const MAX_PAGES = 30
 const SHOWN = 25
-const CURRENCY = /^[A-Z]{3}$/
 
 const headingId = useId()
 const { exec } = useCfCommands()
@@ -228,15 +224,9 @@ watch(
 	{ immediate: true }
 )
 
-const quoteOf = (item) =>
-	item.registrable === true &&
-	item.tier === 'standard' &&
-	CURRENCY.test(item.pricing?.currency || '') &&
-	Number.isFinite(Number(item.pricing?.registration_cost))
-
 const available = computed(() =>
 	checked.value
-		.filter(quoteOf)
+		.filter(registrationQuote)
 		.sort((a, b) => Number(a.pricing.registration_cost) - Number(b.pricing.registration_cost))
 )
 const visible = computed(() => (showAll.value ? available.value : available.value.slice(0, SHOWN)))

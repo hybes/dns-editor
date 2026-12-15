@@ -6,8 +6,8 @@ import { rdapDomain } from '../utils/rdap'
 import { getTldPricing } from '../utils/domainPricing'
 
 // Availability search. Registry RDAP is the primary signal; a public-resolver NS query
-// is the fallback hint for registries without RDAP. Purchase itself happens at the
-// registrar, so each result carries deep links rather than an in-app checkout.
+// is the fallback hint for registries without RDAP. The page handles Cloudflare checkout
+// in the selected account. Other registrars have their own search links.
 
 const MAX_TLDS = 30
 // Several names can be compared at once, each across the chosen endings. The total is capped
@@ -18,11 +18,7 @@ const CONCURRENCY = 6
 // How long prices may lag behind the registry checks before results go out without them.
 const PRICING_GRACE_MS = 1500
 
-// Cloudflare's register page has no search parameter, so the name must be pasted there.
-const CLOUDFLARE_REGISTER_URL = 'https://dash.cloudflare.com/?to=/:account/registrar/register'
-
 const buildLinks = (domain) => ({
-	cloudflare: CLOUDFLARE_REGISTER_URL,
 	porkbun: `https://porkbun.com/checkout/search?q=${encodeURIComponent(domain)}`,
 	namecheap: `https://www.namecheap.com/domains/registration/results/?domain=${encodeURIComponent(domain)}`
 })

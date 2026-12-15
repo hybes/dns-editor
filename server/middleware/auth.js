@@ -32,6 +32,7 @@ const NO_TOKEN = new Set([
 	'/api/dns_lookup',
 	'/api/dns_propagation',
 	'/api/domain_search',
+	'/api/domain_ideas',
 	'/api/domain_endings',
 	'/api/ai_dns_editor/status'
 ])

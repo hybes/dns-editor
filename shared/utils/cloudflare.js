@@ -6,6 +6,12 @@ export const acceptsEmptyCfQuery = (input) =>
 
 export const API_TOKENS_URL = 'https://dash.cloudflare.com/profile/api-tokens'
 
+// The dashboard needs the actual account, even when opened from a search result.
+export const registrarDashboard = (account) =>
+	account
+		? `https://dash.cloudflare.com/${encodeURIComponent(account)}/domains/registrations`
+		: 'https://www.cloudflare.com/domains/'
+
 // Every permission DNS Manager's pages use, named as Cloudflare's token form shows them (its API
 // calls Edit "Write"). The sign-in page's link fills in the ones with a `template` key, the only
 // keys Cloudflare's template link documents, and lists the rest to add by hand; the automatic
@@ -44,9 +50,9 @@ export const APP_PERMISSIONS = [
 	{ scope: 'account', name: 'DNS Views', access: 'Edit', use: 'DNS Views' },
 	{
 		scope: 'account',
-		name: 'Registrar',
-		access: 'Edit',
-		use: 'Registrar and its prices in Domain Search'
+		name: 'Registrar Domains',
+		access: 'Admin',
+		use: 'Domain purchases, renewals and prices'
 	}
 ]
 

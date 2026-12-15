@@ -14,10 +14,7 @@
 				@click="load"
 			/>
 		</div>
-		<p class="text-muted text-xs">
-			Names Cloudflare Registrar suggests from its own data, which can be a little out of date. The Registrar page
-			checks a name again before you register it.
-		</p>
+		<p class="text-muted text-xs">Availability and prices are checked again before registration.</p>
 
 		<div v-if="loading" class="flex flex-col gap-2" aria-busy="true">
 			<span class="sr-only">Loading suggestions from Cloudflare Registrar…</span>
@@ -43,19 +40,19 @@
 					<span class="text-highlighted font-mono text-sm font-semibold break-all">{{ item.name }}</span>
 					<p class="text-muted text-xs">{{ note(item) }}</p>
 				</div>
-				<p v-if="quote(item)" class="text-sm tabular-nums sm:w-44 sm:shrink-0 sm:text-right">
+				<p v-if="registrationQuote(item)" class="text-sm tabular-nums sm:w-44 sm:shrink-0 sm:text-right">
 					<span class="text-highlighted font-medium">{{
-						formatMoney(quote(item).registration_cost, quote(item).currency)
+						formatMoney(registrationQuote(item).registration_cost, registrationQuote(item).currency)
 					}}</span>
 					<span class="text-muted text-xs"> first year</span>
 				</p>
 				<div class="flex shrink-0 flex-wrap items-center gap-1.5">
 					<UButton
-						v-if="quote(item)"
+						v-if="registrationQuote(item)"
 						size="sm"
 						icon="i-lucide-badge-check"
-						:to="{ path: '/registrar', query: { ...(account ? { account } : {}), register: item.name } }"
 						:aria-label="`Register ${item.name} with Cloudflare`"
+						@click="emit('buy', item.name)"
 					>
 						Register
 					</UButton>
@@ -106,11 +103,10 @@ const props = defineProps({
 	added: { type: Array, default: () => [] }
 })
 
-const emit = defineEmits(['add'])
+const emit = defineEmits(['buy', 'add'])
 
 const LIMIT = 30
 const SHOWN = 8
-const CURRENCY = /^[A-Z]{3}$/
 const REASONS = {
 	extension_not_supported_via_api: 'Cloudflare sells this ending, but not through its API yet.',
 	extension_not_supported: 'Cloudflare Registrar doesn’t sell this ending.',
@@ -159,19 +155,13 @@ const load = async () => {
 watch(() => [props.query, props.account], load, { immediate: true })
 
 // Available names first, in Cloudflare's order of relevance.
-const sorted = computed(() => [...items.value].sort((a, b) => Number(Boolean(quote(b))) - Number(Boolean(quote(a)))))
+const sorted = computed(() =>
+	[...items.value].sort((a, b) => Number(Boolean(registrationQuote(b))) - Number(Boolean(registrationQuote(a))))
+)
 const visibleItems = computed(() => (showAll.value ? sorted.value : sorted.value.slice(0, SHOWN)))
 
-const quote = (item) =>
-	item.registrable === true &&
-	item.tier === 'standard' &&
-	CURRENCY.test(item.pricing?.currency || '') &&
-	item.pricing?.registration_cost
-		? item.pricing
-		: null
-
 const note = (item) => {
-	const pricing = quote(item)
+	const pricing = registrationQuote(item)
 	if (pricing) {
 		return Number(pricing.renewal_cost) && Number(pricing.renewal_cost) !== Number(pricing.registration_cost)
 			? `Looks available · renews at ${formatMoney(pricing.renewal_cost, pricing.currency)}`

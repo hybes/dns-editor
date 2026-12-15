@@ -155,11 +155,7 @@ const pickerItems = computed(() => {
 	return [...extra, ...listed]
 })
 
-const pickerHelp = computed(() =>
-	endings.value?.source
-		? `Prices are ${endings.value.source}’s, for reference. Type any other ending to add it.`
-		: 'Search for an ending, or type one to add it.'
-)
+const pickerHelp = computed(() => (endings.value?.source ? `Prices are ${endings.value.source}’s, for reference.` : ''))
 
 const shown = computed(() => [...new Set([...DEFAULTS, ...props.custom, ...props.modelValue])])
 

@@ -43,13 +43,7 @@
 
 				<template v-else>
 					<form class="flex flex-col gap-3" novalidate @submit.prevent="runCheck">
-						<UFormField
-							label="Domain"
-							name="register-domain"
-							required
-							:error="domainError || false"
-							help="The full name including its ending, such as example.com."
-						>
+						<UFormField label="Domain" name="register-domain" required :error="domainError || false">
 							<div class="flex gap-2">
 								<UInput
 									ref="domainField"
@@ -85,6 +79,16 @@
 						Checking with Cloudflare Registrar…
 					</p>
 
+					<div v-else-if="denied" class="flex flex-col items-start gap-3">
+						<RegistrarAccessNotice :account="account" :access="denied" @retry="runCheck" />
+						<UButton
+							label="Copy name and open Cloudflare"
+							trailing-icon="i-lucide-arrow-up-right"
+							:to="registrarDashboard(account)"
+							target="_blank"
+							@click="copy(domainInput, domainInput)"
+						/>
+					</div>
 					<UAlert
 						v-else-if="checkError"
 						color="error"
@@ -188,7 +192,7 @@
 								<USwitch
 									v-model="autoRenew"
 									label="Renew automatically"
-									description="Off unless you turn it on. Turning it on authorises Cloudflare to charge the account’s default payment method every year, up to 30 days before the domain expires, at the registry’s renewal price at the time."
+									description="Cloudflare charges the default payment method at the current renewal price up to 30 days before expiry."
 								/>
 								<UFormField
 									v-if="privacyItems.length"
@@ -199,8 +203,10 @@
 									<USelect v-model="privacyMode" :items="privacyItems" class="w-full" />
 								</UFormField>
 								<p v-if="!hasContactFields" class="text-muted text-sm">
-									Cloudflare uses the account’s default contact from the Cloudflare dashboard as the
-									registrant.
+									Registrant ·
+									<ULink class="underline" :to="registrarDashboard(account)" target="_blank"
+										>Default Cloudflare contact</ULink
+									>
 								</p>
 							</section>
 
@@ -338,7 +344,7 @@
 					:title="submitErrorTitle"
 					:description="submitError"
 				/>
-				<p v-if="canRegister && schema && total" class="text-default text-sm">
+				<p v-if="canRegister && schema && total && !domainEdited && !uncertain" class="text-default text-sm">
 					Registering <span class="font-mono break-all">{{ checkedDomain }}</span> for
 					{{ yearsText(years) }} costs
 					<span class="text-highlighted font-semibold tabular-nums">{{ money(total) }}</span>. Cloudflare
@@ -353,12 +359,15 @@
 						@click="setOpen(false)"
 					/>
 					<UButton
+						v-if="!denied"
 						type="submit"
 						:form="formId"
 						label="Review and register"
 						icon="i-lucide-badge-check"
 						:loading="quoting"
-						:disabled="!canRegister || !schema || !total || checking || submitting || domainEdited"
+						:disabled="
+							!canRegister || !schema || !total || checking || submitting || domainEdited || uncertain
+						"
 					/>
 				</div>
 			</template>
@@ -367,6 +376,8 @@
 </template>
 
 <script setup>
+import { registrarDashboard } from '#shared/utils/cloudflare'
+
 // Registering a domain with Cloudflare Registrar, which is billable and can't be refunded. It
 // follows cf's `registrar registrations create`: check availability and price, load the
 // extension's registration schema and build the form from it, show the quote, check the price
@@ -384,11 +395,11 @@ const emit = defineEmits(['update:open', 'registered'])
 
 const { exec } = useCfCommands()
 const { call } = useCfApi()
+const { copy } = useNotify()
+const { markChanged } = useDataChanges()
 const formId = useId()
 
 const MAX_TERM = 10
-const CURRENCY = /^[A-Z]{3}$/
-const AMOUNT = /^\d+(?:\.\d+)?$/
 // Set by the panel's own controls, so never collected as schema fields.
 const CORE_KEYS = new Set(['domain_name', 'years', 'auto_renew', 'privacy_mode'])
 // Keys that would reach an object's prototype if used as a path.
@@ -769,14 +780,6 @@ const samePricing = (a, b) =>
 	tidyAmount(a?.registration_cost) === tidyAmount(b?.registration_cost) &&
 	tidyAmount(a?.renewal_cost) === tidyAmount(b?.renewal_cost)
 
-// Registrable, standard-priced and with prices cf could quote: the only names cf will register.
-const canRegisterResult = (result) =>
-	result?.registrable === true &&
-	result.tier === 'standard' &&
-	CURRENCY.test(result.pricing?.currency || '') &&
-	AMOUNT.test(String(result.pricing?.registration_cost ?? '')) &&
-	AMOUNT.test(String(result.pricing?.renewal_cost ?? ''))
-
 // --- Domain ------------------------------------------------------------------------------------
 
 const toAsciiDomain = (value) => {
@@ -818,6 +821,7 @@ const domainInput = ref('')
 const domainError = ref('')
 const checking = ref(false)
 const checkError = ref('')
+const denied = ref(null)
 const check = ref(null)
 const checkedDomain = ref('')
 const priceNotice = ref('')
@@ -851,7 +855,7 @@ const submitted = ref(null)
 let checkToken = 0
 let schemaToken = 0
 
-const pricing = computed(() => (canRegisterResult(check.value) ? check.value.pricing : null))
+const pricing = computed(() => registrationQuote(check.value))
 const canRegister = computed(() => Boolean(pricing.value))
 // The field no longer names the domain that was checked, so the quote below isn't for it.
 const domainEdited = computed(
@@ -1236,6 +1240,7 @@ const runCheck = async () => {
 	}
 	const id = ++checkToken
 	checking.value = true
+	denied.value = null
 	checkError.value = ''
 	priceNotice.value = ''
 	submitError.value = ''
@@ -1254,9 +1259,10 @@ const runCheck = async () => {
 		if (id !== checkToken) return
 		check.value = result
 		checkedDomain.value = domain
-		if (canRegisterResult(result) && !schema.value) loadSchema()
+		if (registrationQuote(result) && !schema.value) loadSchema()
 	} catch (error) {
 		if (id !== checkToken) return
+		denied.value = error.response?.registrarAccess || null
 		checkError.value = describeError(error, 'Cloudflare Registrar didn’t answer')
 	} finally {
 		if (id === checkToken) checking.value = false
@@ -1274,7 +1280,7 @@ const registrantSummary = (body) => {
 // Validates, checks the price once more as cf does before quoting, then asks for confirmation
 // of the exact total. A changed price is shown instead, for the person to review.
 const review = async () => {
-	if (submitting.value || quoting.value || !canRegister.value || domainEdited.value) return
+	if (submitting.value || quoting.value || uncertain.value || !canRegister.value || domainEdited.value) return
 	submitError.value = ''
 	priceNotice.value = ''
 	if (jsonDirty.value) {
@@ -1287,13 +1293,14 @@ const review = async () => {
 	}
 	const domain = checkedDomain.value
 	const before = pricing.value
+	const id = checkToken
 	quoting.value = true
 	try {
 		const fresh = await checkDomain(domain)
 		// Closed, or another name checked, while the price was being checked again.
-		if (!props.open || domain !== checkedDomain.value) return
+		if (id !== checkToken || !props.open || domainEdited.value || domain !== checkedDomain.value) return
 		check.value = fresh
-		if (!canRegisterResult(fresh)) {
+		if (!registrationQuote(fresh)) {
 			submitError.value = `Cloudflare can no longer register ${domain}. The reason is shown above.`
 			return
 		}
@@ -1312,13 +1319,14 @@ const review = async () => {
 			totalText,
 			renewalText: money(fresh.pricing.renewal_cost, fresh.pricing.currency),
 			registrant: registrantSummary(body),
-			sentence: `Registering ${domain} for ${yearsText(years.value)} costs ${totalText}. Cloudflare charges the account’s default payment method, and it can’t be refunded.`
+			sentence: 'Cloudflare will charge the account’s default payment method. This purchase is non-refundable.'
 		}
 		confirmOpen.value = true
 	} catch (error) {
+		if (id !== checkToken) return
 		submitError.value = describeError(error, 'Couldn’t check the price again. Nothing was registered.')
 	} finally {
-		quoting.value = false
+		if (id === checkToken) quoting.value = false
 	}
 }
 
@@ -1352,12 +1360,13 @@ const submit = async () => {
 			},
 			{ fallback: 'Cloudflare didn’t register the domain' }
 		)
+		markChanged()
 		submitted.value = response?.result || { state: 'pending', completed: false }
 		emit('registered', { domain: quote.domain, status: submitted.value, pricing: quote.pricing })
 	} catch (error) {
 		const status = error?.statusCode ?? error?.data?.statusCode
 		submitError.value = isPermissionError(error)
-			? 'This connection cannot register domains in the selected account. It needs Registrar Edit. Check the token’s permissions and which connection is used first on the Cloudflare connections page.'
+			? 'Buying a domain requires Registrar Domains Admin on this account. Check the token in Connections.'
 			: describeError(error, 'Cloudflare didn’t register the domain')
 		if (status === 409) {
 			// The re-check found a change. Show Cloudflare's current answer so it can be reviewed.
@@ -1415,7 +1424,10 @@ const onStatus = (status) => {
 	if (!status) return
 	const finished = status.state !== submitted.value?.state && ['succeeded', 'failed'].includes(status.state)
 	submitted.value = status
-	if (finished) emit('registered', { domain: confirmed.value.domain, status, pricing: confirmed.value.pricing })
+	if (finished) {
+		markChanged()
+		emit('registered', { domain: confirmed.value.domain, status, pricing: confirmed.value.pricing })
+	}
 }
 
 // --- Opening and closing -------------------------------------------------------------------------
@@ -1426,6 +1438,7 @@ const reset = () => {
 	domainInput.value = ''
 	domainError.value = ''
 	checking.value = false
+	denied.value = null
 	checkError.value = ''
 	check.value = null
 	checkedDomain.value = ''

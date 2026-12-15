@@ -19,6 +19,11 @@ const API_NAMES = {
 
 // "DNS Write" → { family: 'dns', access: 'edit' }. The API says Write where the form says Edit.
 const splitName = (name) => {
+	// The live Registrar API calls its write group Admin. Keep accepting Registrar Write
+	// for older group lists, without treating Registrar Sandbox as live access.
+	const registrar = /^Registrar(?: Domains)? (Admin|Write|Edit|Read)$/i.exec(String(name || '').trim())
+	if (registrar)
+		return { family: 'registrar domains', access: registrar[1].toLowerCase() === 'read' ? 'read' : 'edit' }
 	const match = /^(.*\S)\s+(Read|Write|Edit)$/i.exec(String(name || '').trim())
 	if (!match) return null
 	return { family: match[1].toLowerCase(), access: match[2].toLowerCase() === 'read' ? 'read' : 'edit' }
@@ -40,7 +45,7 @@ export const pickAppPermissionGroups = (groups) => {
 	const missing = []
 	for (const wanted of APP_PERMISSIONS) {
 		const candidates = named.filter(({ group, parts }) => fits(wanted, group, parts))
-		const access = wanted.access.toLowerCase()
+		const access = wanted.access === 'Admin' ? 'edit' : wanted.access.toLowerCase()
 		const exact = candidates.filter(({ parts }) => parts.access === access)
 		const fallback = access === 'edit' ? candidates.filter(({ parts }) => parts.access === 'read') : []
 		const chosen = exact.length ? exact : fallback

@@ -17,6 +17,8 @@
 </template>
 
 <script setup>
+import { registrarDashboard } from '#shared/utils/cloudflare'
+
 // Cloudflare Registrar's answer for one name from `registrar registrations check`, as a plain
 // sentence: whether this app can register it, or Cloudflare's documented reason why not.
 // Prices are left to the page, which knows how it wants to show them.
@@ -57,7 +59,7 @@ const verdict = computed(() => {
 				text: 'This is a premium name. Cloudflare’s API can only register standard-priced names.'
 			}
 		}
-		if (!result.pricing?.currency || !result.pricing?.registration_cost) {
+		if (!registrationQuote(result)) {
 			return { ...PROBLEM, text: 'Cloudflare didn’t return a price for it, so it can’t be registered here.' }
 		}
 		return { ...AVAILABLE, text: 'Available to register with Cloudflare.' }
@@ -70,7 +72,5 @@ const verdict = computed(() => {
 	}
 })
 
-const dashboardUrl = computed(
-	() => `https://dash.cloudflare.com/${encodeURIComponent(props.account)}/domains/registrations`
-)
+const dashboardUrl = computed(() => registrarDashboard(props.account))
 </script>

@@ -737,6 +737,7 @@ test('request bodies are collected only on routes without credentials', () => {
 		'/api/update_rule',
 		'/api/r2_upload',
 		'/api/ai_dns_editor/plan',
+		'/api/domain_ideas',
 		'/api/some_new_route',
 		'',
 		undefined

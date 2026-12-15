@@ -11,25 +11,43 @@
 		<template #body>
 			<p role="status" class="sr-only">{{ announcement }}</p>
 
-			<form class="flex flex-col gap-5" novalidate @submit.prevent="submitSearch">
-				<p class="text-muted text-sm">
-					Check which endings of a name are still free with each registry’s RDAP service and, if you like,
-					Cloudflare Registrar, which also suggests names. Then register one with Cloudflare here or buy it
-					from another registrar.
-				</p>
+			<div v-if="aiAvailable" class="flex gap-1" role="group" aria-label="Search mode">
+				<UButton
+					type="button"
+					label="Search names"
+					icon="i-lucide-search"
+					:aria-pressed="!ideasMode"
+					:color="ideasMode ? 'neutral' : 'primary'"
+					:variant="ideasMode ? 'ghost' : 'soft'"
+					@click="ideasMode = false"
+				/>
+				<UButton
+					type="button"
+					label="AI ideas"
+					icon="i-lucide-sparkles"
+					:aria-pressed="ideasMode"
+					:color="ideasMode ? 'primary' : 'neutral'"
+					:variant="ideasMode ? 'soft' : 'ghost'"
+					@click="ideasMode = true"
+				/>
+			</div>
+			<DomainSearchIdeas
+				v-if="aiAvailable"
+				v-show="ideasMode"
+				:endings="selectedTlds.length"
+				:max-candidates="MAX_CANDIDATES"
+				:searching="loading"
+				@check="checkIdeas"
+			/>
 
-				<div class="flex flex-col gap-3 sm:flex-row sm:items-start">
-					<UFormField
-						label="Names to check"
-						:error="inputError || undefined"
-						help="Separate names with commas to compare them. Include an ending, such as myproject.dev, to check that exact name too."
-						class="flex-1"
-					>
+			<form class="flex flex-col gap-5" novalidate @submit.prevent="submitSearch">
+				<div v-show="!ideasMode" class="flex flex-col gap-3 sm:flex-row sm:items-start">
+					<UFormField label="Names to check" :error="inputError || undefined" name="names" class="flex-1">
 						<UInput
 							ref="nameInput"
 							v-model="query"
 							icon="i-lucide-search"
-							placeholder="myproject, my project, myproject.dev"
+							placeholder="myproject, tryit.dev"
 							autocomplete="off"
 							autocapitalize="off"
 							:spellcheck="false"
@@ -42,7 +60,7 @@
 							Search
 						</UButton>
 						<UButton
-							v-if="cfEnabled"
+							v-if="cfEnabled && !denied"
 							icon="i-lucide-list-checks"
 							color="neutral"
 							variant="outline"
@@ -64,18 +82,14 @@
 				/>
 
 				<DomainSearchVariations
+					v-if="!ideasMode"
 					v-model:enabled="variationsEnabled"
 					v-model:selected="selectedVariations"
 					:name="firstLabel"
 				/>
 
-				<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-6">
-					<USwitch
-						v-model="cfEnabled"
-						label="Check with Cloudflare Registrar"
-						description="Adds Cloudflare’s live price for each name, whether it can be registered here, and names Cloudflare suggests."
-						class="sm:flex-1"
-					/>
+				<div v-if="connections.length" class="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
+					<USwitch v-model="cfEnabled" label="Check Cloudflare availability and prices" class="sm:flex-1" />
 					<UFormField
 						v-if="cfEnabled && cfPickAccount"
 						label="Account"
@@ -96,7 +110,11 @@
 					</UFormField>
 				</div>
 
-				<p v-if="plannedCount" class="text-sm tabular-nums" :class="overLimit ? 'text-error' : 'text-muted'">
+				<p
+					v-if="plannedCount && !ideasMode"
+					class="text-sm tabular-nums"
+					:class="overLimit ? 'text-error' : 'text-muted'"
+				>
 					{{ plannedLabel }}
 				</p>
 			</form>
@@ -126,7 +144,7 @@
 					class="size-4 shrink-0 animate-spin motion-reduce:animate-none"
 					aria-hidden="true"
 				/>
-				Asking each registry whether these names are free. A slow registry can hold this up for several seconds.
+				Checking availability…
 			</p>
 
 			<section
@@ -138,7 +156,7 @@
 			>
 				<header class="flex flex-wrap items-start gap-x-4 gap-y-2">
 					<div class="min-w-0 flex-1">
-						<h2 id="domain-results-heading" class="text-highlighted text-base font-semibold">
+						<h2 id="domain-results-heading" class="text-highlighted text-base font-semibold break-words">
 							Results for <span class="font-mono">{{ resultTitle }}</span>
 						</h2>
 						<p class="text-muted mt-0.5 text-sm tabular-nums">{{ countsLabel }}</p>
@@ -154,7 +172,10 @@
 							/>
 							Checking prices with Cloudflare Registrar…
 						</p>
-						<p v-else-if="cfEnabled && cfError" class="text-muted mt-1 flex items-start gap-1.5 text-xs">
+						<p
+							v-else-if="cfEnabled && cfError && !denied"
+							class="text-muted mt-1 flex items-start gap-1.5 text-xs"
+						>
 							<UIcon name="i-lucide-cloud-off" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
 							<span>
 								Cloudflare Registrar didn’t check these names: {{ cfError }}
@@ -180,6 +201,12 @@
 					</UButton>
 				</header>
 
+				<RegistrarAccessNotice
+					v-if="denied"
+					:account="cfAccountId"
+					:access="denied"
+					@retry="runCloudflareCheck"
+				/>
 				<div class="flex flex-wrap items-end gap-3">
 					<UFormField label="Show" name="domain-results-show" class="w-full sm:w-56">
 						<USelect v-model="show" :items="showItems" size="sm" class="w-full" />
@@ -204,7 +231,7 @@
 				/>
 
 				<div v-for="group in groups" :key="group.base" class="flex flex-col gap-1">
-					<h3 v-if="group.heading" class="text-highlighted pt-2 font-mono text-sm font-semibold">
+					<h3 v-if="group.heading" class="text-highlighted pt-2 font-mono text-sm font-semibold break-all">
 						{{ group.heading }}
 					</h3>
 					<ul class="divide-default border-default divide-y border-y">
@@ -236,7 +263,7 @@
 										In your Cloudflare account
 									</UBadge>
 								</div>
-								<p class="text-muted mt-1 text-xs">
+								<p v-if="item.availability !== 'available'" class="text-muted mt-1 text-xs">
 									<template v-if="item.availability === 'registered' && item.source === 'registry'">
 										Registered with {{ item.registrar || 'an undisclosed registrar' }}
 										<template v-if="validDate(item.registered)">
@@ -251,17 +278,21 @@
 									<template v-else>{{ item.reason }}</template>
 								</p>
 								<RegistrarCheckVerdict
-									v-if="cfCheck(item)"
+									v-if="
+										cfCheck(item) &&
+										!cfQuote(item) &&
+										!['registered', 'pending'].includes(item.availability)
+									"
 									:result="cfCheck(item)"
 									:account="cfAccountId"
-									label="Cloudflare Registrar:"
+									label="Cloudflare ·"
 									class="text-muted mt-1 text-xs"
 								/>
 							</div>
 
 							<div
 								v-if="cfQuote(item) || showReferencePrice(item)"
-								class="flex flex-col gap-1.5 text-sm md:w-44 md:shrink-0 md:text-right"
+								class="flex flex-col gap-1 text-sm tabular-nums md:w-56 md:shrink-0 md:text-right"
 							>
 								<div v-if="cfQuote(item)">
 									<p class="text-highlighted font-medium tabular-nums">
@@ -272,27 +303,36 @@
 										{{ cfRenewalNote(cfQuote(item)) }}
 									</p>
 								</div>
-								<div v-if="showReferencePrice(item)">
-									<p
-										class="tabular-nums"
-										:class="cfQuote(item) ? 'text-muted text-xs' : 'text-highlighted font-medium'"
+								<p v-if="showReferencePrice(item) && cfQuote(item)" class="text-muted text-xs">
+									{{ item.price.source }} {{ money(item.price.registration, item.price.currency) }}
+									<template
+										v-if="
+											item.price.renewal !== null &&
+											item.price.renewal !== item.price.registration
+										"
 									>
+										· renews at {{ money(item.price.renewal, item.price.currency) }}
+									</template>
+									<template v-else> first year</template>
+								</p>
+								<div v-else-if="showReferencePrice(item)">
+									<p class="text-highlighted font-medium">
 										{{ money(item.price.registration, item.price.currency) }}
 										<span class="text-muted text-xs font-normal">first year</span>
 									</p>
-									<p class="text-dimmed text-xs tabular-nums">{{ referenceNote(item.price) }}</p>
+									<p class="text-muted text-xs">{{ referenceNote(item.price) }}</p>
 								</div>
 							</div>
 
-							<div class="flex shrink-0 flex-wrap items-center gap-1.5">
+							<div class="flex flex-wrap items-center gap-1.5">
 								<UButton
 									v-if="cfQuote(item)"
 									size="sm"
-									icon="i-lucide-badge-check"
-									:to="registerLink(item)"
-									:aria-label="`Register ${item.domain} with Cloudflare`"
+									icon="i-lucide-shopping-cart"
+									:aria-label="`Buy with Cloudflare · ${item.domain}`"
+									@click="buyHere(item.domain)"
 								>
-									Register with Cloudflare
+									Buy with Cloudflare
 								</UButton>
 								<UDropdownMenu
 									v-if="item.availability === 'available' || item.availability === 'maybe'"
@@ -301,17 +341,26 @@
 								>
 									<UButton
 										size="sm"
-										icon="i-lucide-shopping-cart"
+										:icon="cfQuote(item) ? undefined : 'i-lucide-shopping-cart'"
 										trailing-icon="i-lucide-chevron-down"
 										:color="cfQuote(item) ? 'neutral' : 'primary'"
 										:variant="cfQuote(item) ? 'outline' : 'solid'"
-										:aria-label="`Buy ${item.domain}`"
-									>
-										Buy
-									</UButton>
+										:aria-label="
+											cfQuote(item) ? `More registrars for ${item.domain}` : `Buy ${item.domain}`
+										"
+										:label="cfQuote(item) ? 'More' : 'Buy'"
+									/>
 								</UDropdownMenu>
 								<UButton
-									v-if="ownedZoneId(item.domain)"
+									v-if="item.availability === 'pending'"
+									size="sm"
+									variant="outline"
+									color="neutral"
+									:to="{ path: '/registrar', query: { account: item.registrationAccount } }"
+									label="Registrar"
+								/>
+								<UButton
+									v-else-if="ownedZoneId(item.domain)"
 									size="sm"
 									variant="outline"
 									color="neutral"
@@ -322,7 +371,7 @@
 									Manage records
 								</UButton>
 								<UButton
-									v-else-if="item.availability !== 'available'"
+									v-else-if="item.availability !== 'available' && !cfQuote(item)"
 									size="sm"
 									variant="outline"
 									color="neutral"
@@ -345,7 +394,7 @@
 					</ul>
 				</div>
 
-				<p class="text-dimmed text-xs">
+				<p v-if="cfShown || result.pricing" class="text-muted text-xs">
 					<template v-if="cfShown">
 						Cloudflare quotes are live prices from Cloudflare Registrar for
 						{{ cfAccountName ? `the ${cfAccountName} account` : 'your account' }}.
@@ -354,35 +403,50 @@
 						{{ result.pricing.source }}’s prices are its registration prices in
 						{{ result.pricing.currency }}, for reference only.
 					</template>
-					Registries can lag behind new registrations and some publish no RDAP, so the registrar’s checkout
-					has the final say. Cloudflare’s register page can’t be pre-filled, so choosing it copies the name
-					for you to paste.
 				</p>
 			</section>
 
 			<DomainSearchEveryEnding
-				v-if="everyEndingNames.length && cfEnabled && cfReady"
+				v-if="everyEndingNames.length && cfEnabled && cfReady && !denied"
 				ref="everyEndingSection"
 				:names="everyEndingNames"
 				:account="cfAccountId"
 				:endings="selectedTlds"
 				class="mt-6"
+				@buy="buyHere"
 				@add-ending="addEnding"
 			/>
 
 			<DomainSearchSuggestions
-				v-if="suggestionQuery && cfEnabled && cfReady"
+				v-if="suggestionQuery && cfShown && !denied"
 				:query="suggestionQuery"
 				:account="cfAccountId"
 				:added="baseLabels"
 				class="mt-6"
+				@buy="buyHere"
 				@add="addName"
+			/>
+			<RegistrarRegisterSlideover
+				v-if="checkout"
+				:key="checkout.account"
+				v-model:open="checkoutOpen"
+				:account="checkout.account"
+				:account-label="checkout.label"
+				:domain="checkout.domain"
+				@registered="onRegistered"
 			/>
 		</template>
 	</UDashboardPanel>
 </template>
 
 <script setup>
+import { registrarDashboard } from '#shared/utils/cloudflare'
+
+const { connections } = useAuth()
+const aiAvailable = ref(false)
+const ideasMode = ref(false)
+const denied = ref(null)
+
 const route = useRoute()
 const router = useRouter()
 const { call } = useCfApi()
@@ -398,12 +462,12 @@ const MAX_CANDIDATES = 60
 const TLD_PATTERN = /^(?:[a-z]{2,63}|xn--[a-z0-9-]+)(?:\.[a-z]{2,63})?$/
 // Cloudflare Registrar's check takes up to 20 names at a time.
 const CF_BATCH = 20
-const CF_CURRENCY = /^[A-Z]{3}$/
 
 const AVAILABILITY = {
 	available: { label: 'Available', color: 'success', icon: 'i-lucide-circle-check' },
 	registered: { label: 'Registered', color: 'neutral', icon: 'i-lucide-lock' },
 	maybe: { label: 'Possibly available', color: 'warning', icon: 'i-lucide-circle-help' },
+	pending: { label: 'Registration submitted', color: 'info', icon: 'i-lucide-clock' },
 	unknown: { label: 'Unknown', color: 'error', icon: 'i-lucide-circle-alert' }
 }
 
@@ -439,7 +503,7 @@ const sortBy = ref('checked')
 let requestId = 0
 
 // Cloudflare Registrar's authoritative check for the names in the result, for the chosen account.
-const cfEnabled = ref(true)
+const cfEnabled = ref(connections.value.length > 0)
 const cfAccountId = ref('')
 const cfChecks = ref({})
 const cfChecking = ref(false)
@@ -482,7 +546,7 @@ const plannedCount = computed(() => {
 })
 const overLimit = computed(() => plannedCount.value > MAX_CANDIDATES)
 const plannedLabel = computed(() => {
-	const base = `${plural(namesToCheck.value.length, 'name')} across ${plural(selectedTlds.value.length, 'ending')}: ${plural(plannedCount.value, 'domain')} to check.`
+	const base = `${plural(plannedCount.value, 'domain')} to check.`
 	return overLimit.value
 		? `${base} The most at once is ${MAX_CANDIDATES}, so choose fewer names, variations or endings.`
 		: base
@@ -539,8 +603,9 @@ const ownedZoneId = (domain) => ownedZones.value.get(domain) || ''
 
 const availabilityMeta = (item) => AVAILABILITY[item.availability] || AVAILABILITY.unknown
 
+const uniqueBases = computed(() => [...new Map((result.value?.bases || []).map((base) => [base.base, base])).values()])
 const resultTitle = computed(() => {
-	const bases = result.value?.bases || []
+	const bases = uniqueBases.value
 	if (bases.length <= 1) return result.value?.base || ''
 	return bases.length <= 3 ? bases.map((base) => base.base).join(', ') : `${plural(bases.length, 'name')}`
 })
@@ -548,7 +613,7 @@ const reducedBases = computed(() => (result.value?.bases || []).filter((base) =>
 
 const countsLabel = computed(() => {
 	if (!result.value) return ''
-	const counts = { available: 0, maybe: 0, registered: 0, unknown: 0 }
+	const counts = { available: 0, maybe: 0, registered: 0, pending: 0, unknown: 0 }
 	for (const item of result.value.results) {
 		counts[item.availability in counts ? item.availability : 'unknown']++
 	}
@@ -589,7 +654,7 @@ const visibleCount = computed(() => sorted.value.length)
 
 // Several names in checked order read best grouped by name; sorted lists stay flat.
 const groups = computed(() => {
-	const bases = result.value?.bases || []
+	const bases = uniqueBases.value
 	if (bases.length <= 1 || sortBy.value !== 'checked') {
 		return sorted.value.length ? [{ base: '', heading: '', items: sorted.value }] : []
 	}
@@ -628,28 +693,45 @@ const cfCheck = (item) => (cfEnabled.value ? cfChecks.value[item.domain] || null
 
 // Cloudflare's pricing for a name cf would register: registrable, standard-priced and quoted.
 const cfQuote = (item) => {
-	const check = cfCheck(item)
-	const pricing = check?.pricing
-	if (check?.registrable !== true || check.tier !== 'standard') return null
-	return CF_CURRENCY.test(pricing?.currency || '') && pricing.registration_cost ? pricing : null
+	if (item.availability === 'registered' || item.availability === 'pending') return null
+	return registrationQuote(cfCheck(item))
 }
 
-const showReferencePrice = (item) => Boolean(item.price) && item.availability !== 'registered'
+const showReferencePrice = (item) => Boolean(item.price) && !['registered', 'pending'].includes(item.availability)
 
-const cfRenewalNote = (pricing) =>
-	Number(pricing.renewal_cost) === Number(pricing.registration_cost)
-		? 'Cloudflare quote'
-		: `Cloudflare quote · renews at ${money(pricing.renewal_cost, pricing.currency)}`
+const cfRenewalNote = (pricing) => `Cloudflare · renews at ${money(pricing.renewal_cost, pricing.currency)}`
 
 const referenceNote = (price) =>
 	price.renewal !== null && price.renewal !== price.registration
 		? `${price.source} reference · renews at ${money(price.renewal, price.currency)}`
 		: `${price.source} reference`
 
-const registerLink = (item) => ({
-	path: '/registrar',
-	query: { ...(cfAccountId.value ? { account: cfAccountId.value } : {}), register: item.domain }
-})
+// Freeze the account for the whole review, even if a lookup finishes in the background.
+const checkout = ref(null)
+const checkoutOpen = ref(false)
+const buyHere = (domain) => {
+	const account = cfAccountId.value || defaultAccount()
+	if (!account) return navigateTo({ path: '/registrar', query: { register: domain } })
+	checkout.value = { domain, account, label: findAccount(account)?.name || account }
+	checkoutOpen.value = true
+}
+const onRegistered = ({ domain, status }) => {
+	const item = result.value?.results?.find((entry) => entry.domain === domain)
+	if (status?.state === 'failed') {
+		if (item?.availability === 'pending') retry()
+		return
+	}
+	const done = status?.state === 'succeeded'
+	if (item) {
+		// Registry data can lag. Don't offer another purchase after submission.
+		item.availability = done ? 'registered' : 'pending'
+		item.source = 'cloudflare'
+		item.registrationAccount = checkout.value.account
+		item.reason = done ? 'Registered with Cloudflare.' : 'Check the registration status in Registrar.'
+		Reflect.deleteProperty(cfChecks.value, domain)
+	}
+	if (done) loadZones({ force: true })
+}
 
 // As the console does: the account of the zone the sidebar last showed, or the token's only one.
 const defaultAccount = () => {
@@ -664,6 +746,7 @@ const defaultAccount = () => {
 const runCloudflareCheck = async () => {
 	const id = ++cfRequestId
 	cfChecks.value = {}
+	denied.value = null
 	cfError.value = ''
 	cfChecking.value = false
 	const names = (result.value?.results || []).map((item) => item.domain)
@@ -703,6 +786,7 @@ const runCloudflareCheck = async () => {
 	for (const outcome of outcomes) {
 		if (outcome.status === 'rejected') {
 			failure ??= outcome.reason
+			denied.value ??= outcome.reason?.response?.registrarAccess || null
 			continue
 		}
 		for (const entry of outcome.value?.result?.domains || []) {
@@ -730,20 +814,29 @@ watch(showItems, (items) => {
 	if (!items.some((item) => item.value === show.value)) show.value = 'all'
 })
 
-const buyItems = (item) => [
-	[
-		{
-			label: 'Cloudflare Registrar',
+const buyItems = (item) => {
+	const groups = []
+	if (connections.value.length && !cfCheck(item) && !denied.value) {
+		groups.push([
+			{ label: 'Buy in DNS Manager', icon: 'i-lucide-shopping-cart', onSelect: () => buyHere(item.domain) }
+		])
+	}
+	const external = []
+	if (!cfQuote(item)) {
+		external.push({
+			label: 'Copy name and open Cloudflare',
 			icon: 'i-lucide-cloud',
-			to: item.links.cloudflare,
+			to: registrarDashboard(cfAccountId.value || defaultAccount()),
 			target: '_blank',
-			// The register page has no search parameter, so the name goes on the clipboard.
 			onSelect: () => copy(item.domain, item.domain)
-		},
+		})
+	}
+	external.push(
 		{ label: 'Porkbun', icon: 'i-lucide-external-link', to: item.links.porkbun, target: '_blank' },
 		{ label: 'Namecheap', icon: 'i-lucide-external-link', to: item.links.namecheap, target: '_blank' }
-	]
-]
+	)
+	return [...groups, external]
+}
 
 // --- Endings, remembered between visits --------------------------------------------------
 
@@ -835,6 +928,16 @@ const submitSearch = () => {
 	runSearch(searchParams())
 }
 
+const checkIdeas = (names) => {
+	query.value = names.join(', ')
+	variationsEnabled.value = false
+	everyEndingNames.value = []
+	show.value = 'all'
+	ideasMode.value = false
+	submitSearch()
+	focusNameInput()
+}
+
 const retry = () => {
 	if (lastParams.value) runSearch(lastParams.value)
 }
@@ -866,6 +969,11 @@ watch(
 )
 
 onMounted(() => {
-	loadZones()
+	loadAccounts()
+	call('ai_dns_editor/status')
+		.then(({ result }) => {
+			aiAvailable.value = Boolean(result?.available)
+		})
+		.catch(() => {})
 })
 </script>

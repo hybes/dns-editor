@@ -2,8 +2,7 @@
 	<div class="flex flex-col gap-2">
 		<USwitch
 			:model-value="enabled"
-			label="Also check variations"
-			description="Common prefixes and suffixes, such as getname or namehq, checked across the same endings."
+			label="Include prefixes and suffixes"
 			@update:model-value="(value) => emit('update:enabled', value)"
 		/>
 		<div v-if="enabled" role="group" :aria-labelledby="labelId" class="flex flex-col gap-1.5 ps-11">

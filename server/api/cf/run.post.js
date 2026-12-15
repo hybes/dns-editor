@@ -4,6 +4,8 @@ import { readJsonBody } from '../../utils/readJsonBody'
 import { buildCfRequest, describeCfRequest, requireCfCommand, sendCfRequest } from '../../utils/cfCommand'
 import { describeCfErrors, invalidateCfCache } from '../../utils/cfFetch'
 import { forgetRenewals } from '../../utils/renewals'
+import { userConnections } from '../../utils/connections'
+import { MISSING_PERMISSION_CODES } from '#shared/utils/cloudflare'
 import { refusal } from '../../utils/access'
 import { log, logText } from '../../../shared/utils/log'
 import { consoleRunFacts } from '../../../shared/utils/sentry'
@@ -21,7 +23,8 @@ const registrar = {
 	statuses: [403],
 	code: 10000,
 	reason: 'Authentication error',
-	message: 'This connection can’t access Registrar. Check its Registrar permission for this account.'
+	message:
+		'Check the Registrar permission for this account. Registrar Domains Read allows lookups and Admin allows purchases.'
 }
 const LOOKUPS = new Map([
 	['registrar registrations check', registrar],
@@ -130,6 +133,24 @@ export default defineEventHandler(async (event) => {
 						? response.errors.map((error) => error?.code).filter(Number.isInteger)
 						: undefined
 			})
+		}
+		// Identify the caller’s own token on a refusal so they can edit the right one.
+		// A shared zone must never reveal its owner's connection.
+		if (
+			command.command.startsWith('registrar ') &&
+			!event.context.access?.shared &&
+			!response?.success &&
+			Array.isArray(response?.errors) &&
+			response.errors.length &&
+			response.errors.every((error) => MISSING_PERMISSION_CODES.has(error?.code) && !error.error_chain?.length)
+		) {
+			const row = userConnections(user.id).find((item) => item.id === event.context.connectionId)
+			if (row)
+				return {
+					...response,
+					request: described,
+					registrarAccess: { id: row.id, accountOwned: !row.cf_token_id }
+				}
 		}
 		return { ...response, request: described }
 	} catch (error) {

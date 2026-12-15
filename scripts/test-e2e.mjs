@@ -55,7 +55,8 @@ const tokens = {
 const seen = []
 let rejectMadeToken = false
 let failSetupDeletion = false
-let registrarReadOnly = false
+let registrarGroup = 'Registrar Domains Admin'
+let ideasRequest
 let lookupReplies = []
 const buckets = new Set([BUCKET, 'shop-demo-com'])
 const permissionGroups = [
@@ -82,7 +83,7 @@ const permissionGroups = [
 		'Turnstile Write',
 		'DNS Firewall Write',
 		'DNS Views Write',
-		'Registrar Write'
+		'Registrar Domains Admin'
 	].map((name) => ({ name, scopes: ['com.cloudflare.api.account'] }))
 ].map((group, index) => ({ ...group, id: `group-${index}` }))
 
@@ -130,6 +131,37 @@ const cloudflare = createServer((req, res) => {
 		const url = new URL(req.url, 'http://x')
 		if (url.pathname === '/v1/chat/completions') {
 			const input = JSON.parse(raw)
+			if (input.response_format?.json_schema?.name === 'domain_ideas') {
+				ideasRequest = input
+				const { brief, favourites } = JSON.parse(input.messages.at(-1).content)
+				if (brief === 'malformed') return send(res, 200, { choices: [{ message: { content: 'not JSON' } }] })
+				if (brief === 'outage') return send(res, 503, { error: { message: 'private provider error' } })
+				const names =
+					brief === 'empty'
+						? []
+						: [
+								'Quill',
+								'quill',
+								'example.com',
+								'invalid-name',
+								'name with spaces',
+								'abc123',
+								null,
+								{},
+								'toolongforlimit',
+								'keynote',
+								'inkpad',
+								'typeset',
+								'wordmill',
+								'inkwell',
+								'typebeat',
+								'lyric',
+								...(favourites.length ? ['inkdrop', 'scripty', 'letterly', 'papernest', 'tapnote'] : [])
+							]
+				return send(res, 200, {
+					choices: [{ message: { role: 'assistant', content: JSON.stringify({ names }) } }]
+				})
+			}
 			if (input.response_format?.json_schema?.name !== 'dns_editor_plan') return refuse(res)
 			const plan = {
 				summary: 'Local test',
@@ -166,7 +198,7 @@ const cloudflare = createServer((req, res) => {
 			if (!who.maker) return refuse(res)
 			return ok(res, [
 				...permissionGroups.map((group) =>
-					registrarReadOnly && group.name === 'Registrar Write' ? { ...group, name: 'Registrar Read' } : group
+					group.name === 'Registrar Domains Admin' ? { ...group, name: registrarGroup } : group
 				),
 				{ id: 'sandbox-only', name: 'Registrar Sandbox Write', scopes: ['com.cloudflare.api.account'] }
 			])
@@ -401,6 +433,7 @@ try {
 	check('health check answers', (await fetch(`${APP}/api/health`)).ok)
 	check('signed out is refused', (await call(owner, 'zones')).status === 401)
 
+	check('signed out cannot run AI searches', (await call(owner, 'domain_ideas', { brief: 'words' })).status === 401)
 	// Cap on sign-up and sign-in
 	const bot = client()
 	const botSignup = { username: 'robot', password: 'robot password 12' }
@@ -566,6 +599,48 @@ try {
 		plan.json?.result?.records?.[0]?.name === 'test.example.com',
 		plan.text.slice(0, 250)
 	)
+	const beforeIdeas = seen.length
+	const brief = 'An app for writers'
+	const ideas = await call(mate, 'domain_ideas', {
+		brief,
+		maxLength: 8,
+		style: 'compound',
+		favourites: ['keynote'],
+		exclude: ['inkpad'],
+		apiKey: OWNER_TOKEN,
+		account: ACCOUNT
+	})
+	const suggested = ideas.json?.result?.names || []
+	check(
+		'AI names are valid, distinct, length-limited and exclude previous suggestions',
+		suggested.join(',') === 'quill,typeset,wordmill,inkwell,typebeat,lyric,inkdrop,scripty,letterly,tapnote',
+		ideas.text.slice(0, 200)
+	)
+	check(
+		'only the explicit brief and preferences are shared with the model',
+		ideasRequest?.store === false &&
+			JSON.parse(ideasRequest.messages.at(-1).content).style === 'compound' &&
+			!JSON.stringify(ideasRequest).includes(OWNER_TOKEN) &&
+			!JSON.stringify(ideasRequest).includes(ACCOUNT)
+	)
+	for (const bad of [
+		{ brief: '' },
+		{ brief: 'x'.repeat(501) },
+		{ brief, style: 'bogus' },
+		{ brief, maxLength: 0 },
+		{ brief, favourites: ['bad.name'] },
+		{ brief, exclude: Array(49).fill('example') }
+	]) {
+		check('rejects invalid idea input before generation', (await call(owner, 'domain_ideas', bad)).status === 400)
+	}
+	for (const value of ['empty', 'malformed', 'outage']) {
+		const problem = await call(owner, 'domain_ideas', { brief: value })
+		check(
+			`AI ${value} is actionable without leaking provider details`,
+			problem.status >= 500 && !problem.text.includes('private provider error')
+		)
+	}
+	check('AI generation never calls Cloudflare or purchases a domain', seen.length === beforeIdeas)
 	const denied = { code: 10000, message: 'Authentication error' }
 	const billingDenied = { code: 1171, message: 'billable-usage.api.resource.insufficient_permissions' }
 	const availability = { command: 'registrar registrations check', body: { domains: ['example.com'] } }
@@ -589,6 +664,9 @@ try {
 			`${input.command} explains the refusal without retrying or buying anything`,
 			json?.success === false &&
 				json.errors?.[0]?.code === error.code &&
+				(error === denied
+					? json.registrarAccess?.id > 0 && json.registrarAccess.accountOwned === false
+					: !json.registrarAccess) &&
 				json.errors[0].message.includes(error === denied ? 'Registrar permission' : 'not authorised') &&
 				seen.length === before + 1 &&
 				(seen.at(-1).method === 'GET' || seen.at(-1).path.endsWith('/registrar/domain-check'))
@@ -753,14 +831,18 @@ try {
 		preview.json?.result?.app?.missing?.length === 0 &&
 			preview.json.result.app.permissions.length === permissionGroups.length
 	)
-	registrarReadOnly = true
+	registrarGroup = 'Registrar Write'
+	const legacy = await call(outsider, 'token_setup', { token: SETUP_TOKEN, action: 'preview' })
+	check('automatic setup still recognises Registrar Write', legacy.json?.result?.app?.missing?.length === 0)
+	registrarGroup = 'Registrar Domains Read'
 	const partial = await call(outsider, 'token_setup', { token: SETUP_TOKEN, action: 'preview' })
 	check(
 		'Registrar Sandbox write does not stand in for Registrar write',
-		partial.json?.result?.app?.missing?.some((item) => item.name === 'Registrar') &&
+		partial.json?.result?.app?.missing?.some((item) => item.name === 'Registrar Domains') &&
+			partial.json.result.app.permissions.some((item) => item.name === 'Registrar Domains Read') &&
 			!partial.json.result.app.permissions.some((item) => item.name === 'Registrar Sandbox Write')
 	)
-	registrarReadOnly = false
+	registrarGroup = 'Registrar Domains Admin'
 
 	// The set-up token route makes a connection without sending the new token to the browser
 	const setup = await call(outsider, 'token_setup', { token: SETUP_TOKEN, action: 'create', coverage: 'app' })
@@ -1176,10 +1258,43 @@ try {
 	failSetupDeletion = false
 	const newConnection = upgraded.json?.result?.connection?.id
 	seen.length = 0
+	const changed = await call(owner, 'registrar_register', {
+		...registration,
+		quote: { ...registration.quote, registration_cost: '9.00' }
+	})
+	check(
+		'a changed price stops checkout before a purchase',
+		changed.status === 409 && !seen.some((item) => item.path.endsWith('/registrar/registrations'))
+	)
+	const consolePurchase = await call(owner, 'cf/run', {
+		command: 'registrar registrations create',
+		account: ACCOUNT,
+		body: { domain_name: registration.domain }
+	})
+	check(
+		'checkout cannot be bypassed through Console',
+		consolePurchase.status === 400 && !seen.some((item) => item.path.endsWith('/registrar/registrations'))
+	)
+	for (const entry of [
+		{ registrable: false, reason: 'domain_unavailable' },
+		{ registrable: true, tier: 'premium' },
+		{ registrable: true, tier: 'standard', pricing: null }
+	]) {
+		lookupReplies = [
+			{ status: 200, payload: { success: true, result: { domains: [{ name: registration.domain, ...entry }] } } }
+		]
+		const invalid = await call(owner, 'registrar_register', registration)
+		check(
+			`checkout stops when the recheck returns ${entry.reason || entry.tier + ' without a usable quote'}`,
+			invalid.status === 409 && !seen.some((item) => item.path.endsWith('/registrar/registrations'))
+		)
+	}
 	const registered = await call(owner, 'registrar_register', registration)
 	check(
 		'the new connection is used for Registrar writes',
 		registered.json?.result?.state === 'succeeded' &&
+			seen.filter((item) => item.method === 'POST' && item.path.endsWith('/registrar/registrations')).length ===
+				1 &&
 			seen.some(
 				(item) =>
 					item.method === 'POST' &&
