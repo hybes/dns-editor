@@ -28,6 +28,7 @@ const Z3 = '3'.repeat(32)
 const Z4 = '4'.repeat(32)
 const BUCKET = `dm-${Z1}`
 const RECORD = 'f'.repeat(32)
+const ZONE_FILE = '; café\r\nexample.com.\t300\tIN\tA\t192.0.2.1\r\n'
 const CAP_SITE_KEY = 'e2esitekey'
 const CAP_SECRET = 'cap-secret-0123456789abcdefghij'
 
@@ -184,6 +185,11 @@ const cloudflare = createServer((req, res) => {
 		}
 		if ((match = path.match(/^\/zones\/(\w+)\/dns_records(?:\/(\w+))?$/))) {
 			if (!canSee(match[1])) return refuse(res)
+			if (req.method === 'GET' && match[2] === 'export') {
+				if (match[1] === Z3) return refuse(res, 10000, 'Export refused')
+				res.writeHead(200, { 'content-type': match[1] === Z1 ? 'application/octet-stream' : 'text/plain' })
+				return res.end(ZONE_FILE)
+			}
 			if (req.method === 'GET')
 				return ok(res, [{ id: RECORD, type: 'A', name: 'example.com', content: '192.0.2.1' }], {
 					result_info: { total_pages: 1 }
@@ -467,6 +473,19 @@ try {
 		(await call(owner, 'connections/add', { token: 'nope-nope-nope' })).json?.reason === 'invalid'
 	)
 	check('owner adds a connection', (await call(owner, 'connections/add', { token: OWNER_TOKEN })).json?.success)
+	for (const currZone of [Z1, Z2]) {
+		const file = await call(owner, 'export_zone', { currZone })
+		check(
+			`zone export preserves BIND text sent as ${currZone === Z1 ? 'a download' : 'plain text'}`,
+			file.status === 200 && file.json?.success && file.json.result?.zoneFile === ZONE_FILE,
+			file.text.slice(0, 160)
+		)
+	}
+	const refusedExport = await call(owner, 'export_zone', { currZone: Z3 })
+	check(
+		'a refused export keeps Cloudflare’s error',
+		refusedExport.status === 502 && refusedExport.json?.message === 'Export refused'
+	)
 	const denied = { code: 10000, message: 'Authentication error' }
 	const billingDenied = { code: 1171, message: 'billable-usage.api.resource.insufficient_permissions' }
 	const availability = { command: 'registrar registrations check', body: { domains: ['example.com'] } }
