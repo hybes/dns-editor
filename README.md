@@ -49,7 +49,8 @@ The easiest way to get a token is to let the app make one. **Create a set-up tok
 - **⌘K** (Ctrl+K) searches zones, pages, tools and actions.
 - **Records** are created and edited in a side panel over the table, so filters and scroll position stay put. A record's URL (`/zones/<zone>/records/<record>`) opens the same panel. **Scan for records** in the **More** menu, and in an empty zone, asks Cloudflare to look up common records at the domain's current DNS provider; nothing is added until you accept it.
 - **Check DNS** on Records reads the selected zone and checks mail policies, aliases and proxy settings. It compares up to 12 record sets through Google and Cloudflare public DNS and follows up to three external host aliases by looking up addresses for the original name. Use **Check record** on a row for a specific comparison. Resolver failures leave the answer unconfirmed.
-- **Record** and **Instructions** compare A, AAAA, CNAME, MX and TXT values without an AI key. With a key, **AI editor** can send free-form questions and pasted instructions to OpenAI to select read-only checks. The zone inventory and resolver answers stay out of the prompt. Only editors can select additions and alias target changes and press **Apply**. Reviews expire after ten minutes or on restart. The server checks for changes before applying and the page rechecks afterwards.
+- **Record** and **Paste** (labelled **Instructions** without a key) compare A, AAAA, CNAME, MX and TXT values without an AI key. With a key, the editor can send unstructured provider instructions to OpenAI for extraction. The zone inventory and resolver answers stay out of the prompt. Only editors can select additions and alias target changes and press **Apply**. Reviews expire after ten minutes or on restart. The server checks for changes before applying and the page rechecks afterwards.
+- **Ask AI** uses GPT-6.3 Astra through the OpenAI Responses API. Each question can run two read-only checks against the selected zone, with up to 15 public record sets in total. OpenAI receives your messages, recent replies and a summary including relative DNS names, provider categories and check results. Raw record values, credentials and comments are excluded from tool results. The server keeps the last five exchanges in memory for 20 minutes of inactivity. **New chat** starts a separate conversation. The assistant has no write tools. **Review pasted records** compares your original text again before you can select changes.
 
 Pages render in the browser (`ssr: false`); the Nitro server only serves the `/api` routes that proxy Cloudflare.
 
@@ -159,7 +160,7 @@ docker run --rm -p 3000:3000 -v dns-manager-data:/app/.data -e NUXT_TOKEN_KEY -e
 | ------------------------------------ | ----------------------------------------------------------------------------- |
 | `NUXT_DATA_DIR`                      | Where the SQLite database lives (`.data` by default). Keep it on a volume.    |
 | `NUXT_TOKEN_KEY`                     | 32 random bytes, base64, to encrypt stored tokens. Strongly recommended.      |
-| `OPENAI_API_KEY`, `OPENAI_DNS_MODEL` | The AI DNS editor and AI domain ideas, both off without a key.                              |
+| `OPENAI_API_KEY`, `OPENAI_DNS_MODEL` | The key enables Ask AI, instruction extraction and domain ideas. The model setting controls extraction and domain ideas. Ask AI uses GPT-6.3 Astra.                              |
 | `NUXT_CAP_SECRET_KEY`                | Cap's secret for sign-in and sign-up. See [Cap](#cap-on-sign-in-and-sign-up). |
 | `CLOUDFLARE_API_BASE`                | For the end-to-end tests only; leave unset.                                   |
 

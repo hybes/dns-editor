@@ -17,6 +17,8 @@ globalThis.fetch = async (input, init) => {
 		if (type === 'MX') return answer(0, [record(15, '10 feedback-smtp.eu-west-1.amazonses.com.')])
 		if (type === 'TXT') return answer(0, [record(16, '"v=spf1 include:amazonses.com ~all"')])
 	}
+	if (/^sender\d+$/.test(host) && type === 'CNAME')
+		return answer(0, [record(5, 'key' + host.slice(6) + '.dkim.amazonses.com.')])
 	if (host === 'mailer' && type === 'CNAME') return answer(0, [record(5, 'key.dkim.amazonses.com.')])
 	if (['ftp', 'empty', 'slow', 'split', 'working', 'proxy', 'service'].includes(host)) {
 		const alias = record(5, 'missing.host.test.')

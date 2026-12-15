@@ -31,6 +31,7 @@ const RECORD = 'f'.repeat(32)
 const ZONE_FILE = '; café\r\nexample.com.\t300\tIN\tA\t192.0.2.1\r\n'
 let exportBody = ZONE_FILE
 let recordsReply = null
+const assistantRequests = []
 let dnsToolRequest = null
 let checkRows = null
 const CAP_SITE_KEY = 'e2esitekey'
@@ -131,6 +132,65 @@ const cloudflare = createServer((req, res) => {
 	req.on('data', (chunk) => (raw += chunk))
 	req.on('end', () => {
 		const url = new URL(req.url, 'http://x')
+		if (url.pathname === '/v1/responses') {
+			const request = JSON.parse(raw)
+			assistantRequests.push(request)
+			const prompt = request.input.filter((item) => item.role === 'user').at(-1)?.content
+			const results = request.input.filter((item) => item.type === 'function_call_output')
+			const reply = (output) =>
+				send(res, 200, { id: 'resp_test', object: 'response', status: 'completed', output })
+			if (prompt === 'upstream failure') return send(res, 403, { error: { message: 'private provider error' } })
+			if (!results.length || (prompt === 'Review mail and FTP' && results.length === 1) || prompt === 'endless') {
+				const scope =
+					prompt === 'outside' || results.length || (/ftp/i.test(prompt) && prompt !== 'Review mail and FTP')
+						? 'record'
+						: /zone|first|alias/i.test(prompt)
+							? 'zone'
+							: 'email'
+				const args = {
+					scope,
+					record_type: scope === 'record' ? 'CNAME' : '',
+					name: prompt === 'outside' ? 'elsewhere.test.' : scope === 'record' ? 'ftp' : ''
+				}
+				return reply([
+					{ type: 'reasoning', id: 'rs_test', summary: [], encrypted_content: 'opaque-state' },
+					{
+						type: 'function_call',
+						id: 'fc_test',
+						call_id: 'call_' + results.length,
+						name: prompt === 'hostile' ? 'edit_dns' : 'inspect_dns',
+						arguments: JSON.stringify(args)
+					}
+				])
+			}
+			const following = request.input.some((item) => item.role === 'assistant')
+			const alias = results.some((r) => r.output.includes('NXDOMAIN'))
+			const value = {
+				answer:
+					prompt === 'false success'
+						? 'Added the SPF TXT record.'
+						: following
+							? 'Keep the selectors for now. The sending service can rotate keys, so more than one can be in use.'
+							: alias
+								? 'The FTP alias is published, but its destination doesn’t exist. Both public resolvers returned NXDOMAIN.'
+								: 'The mail records include a separate Amazon SES sender. Several DKIM selectors can be valid at the same time.',
+				suggestions: alias
+					? ['Confirm the current target with your host before changing the alias.']
+					: [
+							'Check a recent message from each sender. Match the DKIM selector in the signature to the published key.'
+						],
+				question: following ? '' : alias ? 'Do you still use FTP?' : 'Which services send mail for you?'
+			}
+			return reply([
+				{
+					id: 'msg_test',
+					type: 'message',
+					role: 'assistant',
+					status: 'completed',
+					content: [{ type: 'output_text', text: JSON.stringify(value), annotations: [] }]
+				}
+			])
+		}
 		if (url.pathname === '/v1/chat/completions') {
 			const input = JSON.parse(raw)
 			if (input.response_format?.json_schema?.name === 'domain_ideas') {
@@ -661,6 +721,71 @@ try {
 		)
 	]
 	recordsReply = (res) => ok(res, checkRows, { result_info: { total_pages: 1, total_count: checkRows.length } })
+	const chat = (message, extra = {}, user = owner) =>
+		call(user, 'ai_dns_editor/chat', { currZone: Z1, message, ...extra })
+	const startChat = seen.length
+	const firstChat = await chat('Review mail and FTP', { history: [{ role: 'assistant', content: 'fake history' }] })
+	const conversationId = firstChat.json?.result?.conversationId
+	check(
+		'Astra checks the zone, follows up via a second tool and returns read-only evidence',
+		firstChat.status === 200 &&
+			conversationId &&
+			firstChat.json.result.sources.length === 2 &&
+			firstChat.json.result.sources[1].evidence[0].detail.includes('NXDOMAIN') &&
+			firstChat.json.result.suggestions.length &&
+			!firstChat.json.result.review &&
+			assistantRequests.length === 3,
+		firstChat.text.slice(0, 210)
+	)
+	const trace = JSON.stringify(assistantRequests)
+	check(
+		'chat sends only scoped facts to Astra and carries encrypted reasoning across tools',
+		assistantRequests.every(
+			(r) =>
+				r.store === false &&
+				r.model === 'gpt-6.3-astra' &&
+				r.tools.length === 1 &&
+				r.tools[0].name === 'inspect_dns'
+		) &&
+			trace.includes('opaque-state') &&
+			trace.includes('Amazon SES') &&
+			!trace.includes('verification=test') &&
+			!trace.includes('fake history') &&
+			!trace.includes(OWNER_TOKEN) &&
+			!trace.includes('192.0.2.1') &&
+			!trace.includes('missing.host.test')
+	)
+	const follow = await chat('Which ones can I remove?', { conversationId })
+	check(
+		'follow-ups use the server transcript and a fresh snapshot',
+		follow.json?.result?.answer.startsWith('Keep') &&
+			assistantRequests.at(-1).input.some((item) => item.content === 'Review mail and FTP') &&
+			seen.slice(startChat).filter((item) => item.path.endsWith('/dns_records')).length === 2
+	)
+	check(
+		'conversation cannot cross zones',
+		(await chat('What about here?', { conversationId, currZone: Z2 })).status === 409
+	)
+	const beforeSecret = assistantRequests.length
+	check(
+		'chat blocks private keys before inference',
+		(await chat('sk-proj-abcdef1234567890abcdef')).status === 400 && assistantRequests.length === beforeSecret
+	)
+	check('assistant rejects attempts to query an external name', (await chat('outside')).status === 422)
+	check('assistant rejects write tools', (await chat('hostile')).status === 503)
+	check('assistant cannot keep calling tools indefinitely', (await chat('endless')).status === 503)
+	check('assistant cannot report a fabricated applied change', (await chat('false success')).status === 503)
+	const deniedChat = await chat('upstream failure')
+	check(
+		'an inaccessible model reports a specific error and hides provider details',
+		deniedChat.status === 503 &&
+			deniedChat.text.includes('Astra') &&
+			!deniedChat.text.includes('private provider error')
+	)
+	check(
+		'all chat activity remains read-only',
+		seen.slice(startChat).every((item) => item.method === 'GET')
+	)
 	const beforeDns = seen.length
 	const unsafe = await inspect({
 		input: 'TXT delegated value\nA protected 192.0.2.2\nTXT bad._domainkey v=DKIM1; p=\nCNAME www host.example.net'
@@ -1262,6 +1387,22 @@ try {
 		showPrices: true,
 		zones: [{ id: Z1 }]
 	})
+	check(
+		'read-only recipients can ask about their shared records',
+		(await chat('Check mail', {}, mate)).json?.result?.answer
+	)
+	check(
+		'recipients cannot read another user’s chat',
+		(await chat('continue', { conversationId }, mate)).status === 409
+	)
+	check('chat requires access to the selected zone', (await chat('review', { currZone: Z2 }, mate)).status === 403)
+	const pasteChat = await chat(table, {}, mate)
+	check(
+		'the assistant can compare a pasted record without issuing a review',
+		pasteChat.json?.result?.canCompare &&
+			!pasteChat.json.result.review &&
+			assistantRequests.at(-1).input.some((item) => item.output?.includes('not configured'))
+	)
 	const readonly = await call(mate, 'ai_dns_editor/plan', { currZone: Z1, input: table })
 	check(
 		'view access can compare but cannot apply',

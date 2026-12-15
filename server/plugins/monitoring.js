@@ -1,4 +1,7 @@
 import { getRequestHeader } from 'h3'
+import OpenAI from 'openai'
+import { isDeployedServer } from '../../shared/utils/sentry'
+import { ASSISTANT_MODEL } from '../utils/dnsAssistant'
 import { capSiteKey } from '../../shared/utils/cap'
 import { log, logText, logValue } from '../../shared/utils/log'
 
@@ -9,8 +12,22 @@ import { log, logText, logValue } from '../../shared/utils/log'
 // Validation failures on the sign-in pages are people mistyping, not bugs.
 const QUIET_PATHS = /^\/api\/auth\//
 
+// A model metadata lookup checks the configured project without sending zone
+// data or generating any tokens. A restricted key may allow responses only.
+async function checkAssistantAccess(apiKey) {
+	try {
+		const client = new OpenAI({ apiKey, timeout: 8000, maxRetries: 0 })
+		const model = await client.models.retrieve(ASSISTANT_MODEL)
+		if (model?.id === ASSISTANT_MODEL)
+			log.info('startup', logText`DNS assistant model available: ${ASSISTANT_MODEL}`)
+	} catch (error) {
+		log.info('startup', logText`DNS assistant model lookup inconclusive (${error?.status || 'no response'})`)
+	}
+}
+
 function checkConfig() {
 	const config = useRuntimeConfig()
+	if (config.openaiApiKey && isDeployedServer()) void checkAssistantAccess(config.openaiApiKey)
 	const facts = {
 		dataDir: config.dataDir,
 		node: process.version,

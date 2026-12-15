@@ -11,7 +11,7 @@ const reviews = new Map()
 const active = new Set()
 const TTL = 10 * 60_000
 export const mayApply = (event) => !event.context.access?.shared || allows(event.context.access.levels.records, 'edit')
-const scope = (event, zoneId) =>
+export const dnsScope = (event, zoneId) =>
 	sha256(JSON.stringify([event.context.user.id, event.context.access?.ownerId, zoneId, event.context.cfToken]))
 const version = (rows) =>
 	sha256(
@@ -62,7 +62,7 @@ export function saveDnsReview(event, zoneId, snapshot, records) {
 	reviews.set(id, {
 		changes,
 		expires,
-		scope: scope(event, zoneId),
+		scope: dnsScope(event, zoneId),
 		name: snapshot.name,
 		version: version(snapshot.records)
 	})
@@ -82,7 +82,7 @@ export async function applyDnsReview(event, zoneId, body, execute) {
 	)
 		throw createError({ statusCode: 400, message: 'Review and select the proposed changes first.' })
 	const review = reviews.get(reviewId)
-	if (!review || review.expires <= Date.now() || review.scope !== scope(event, zoneId) || active.has(zoneId))
+	if (!review || review.expires <= Date.now() || review.scope !== dnsScope(event, zoneId) || active.has(zoneId))
 		throw stale()
 	const changes = review.changes.filter((row) => keys.includes(row.key))
 	if (changes.length !== keys.length) throw stale()

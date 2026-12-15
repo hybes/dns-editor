@@ -153,7 +153,15 @@ async function checkAliasAddresses(job, query) {
 	return { level, detail, answers: answers.map(({ source, status }) => ({ source, status })) }
 }
 
-export async function inspectDns({ zone, records, tools, targets = [], partial = false, query = dohQuery }) {
+export async function inspectDns({
+	zone,
+	records,
+	tools,
+	targets = [],
+	partial = false,
+	query = dohQuery,
+	publicLimit = MAX_QUERIES
+}) {
 	const byName = indexRecords(records)
 	const at = (name, type) => (byName.get(name) || []).filter((r) => r.type === type)
 	const findings = []
@@ -356,6 +364,7 @@ export async function inspectDns({ zone, records, tools, targets = [], partial =
 			if (!keys.length) continue
 			selectors++
 			const ses = keys.some((r) => r.type === 'CNAME' && dnsHost(r.content).endsWith('.dkim.amazonses.com'))
+			const sendgrid = keys.some((r) => r.type === 'CNAME' && dnsHost(r.content).endsWith('.sendgrid.net'))
 			const problem =
 				keys.length > 1 ||
 				keys.some(
@@ -363,7 +372,13 @@ export async function inspectDns({ zone, records, tools, targets = [], partial =
 				)
 			add(
 				problem ? 'warning' : 'info',
-				ses ? 'Amazon SES · DKIM' : name === selector ? 'Google selector · DKIM' : 'DKIM selector',
+				ses
+					? 'Amazon SES · DKIM'
+					: sendgrid
+						? 'SendGrid · DKIM'
+						: name === selector
+							? 'Google selector · DKIM'
+							: 'DKIM selector',
 				problem
 					? 'Check for duplicate keys, an empty p tag or a proxied alias. Use the provider’s exact DNS-only record.'
 					: 'A selector is configured. Verify the signature in a delivered message.',
@@ -475,7 +490,9 @@ export async function inspectDns({ zone, records, tools, targets = [], partial =
 			return 2
 		return job.indirect ? 4 : 3
 	}
-	const selected = [...jobs.values()].sort((a, b) => priority(a) - priority(b)).slice(0, MAX_QUERIES)
+	const selected = [...jobs.values()]
+		.sort((a, b) => priority(a) - priority(b))
+		.slice(0, Math.min(publicLimit, MAX_QUERIES))
 	const checks = await mapWithConcurrency(selected, 3, async (job) => {
 		const answers = await Promise.all(RESOLVER_IDS.map((id) => readPublic(query, job.name, job.type, id)))
 		return {

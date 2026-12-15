@@ -1,7 +1,16 @@
 <template>
 	<section v-for="group in groups" :key="group.title" :aria-label="group.title">
-		<h3 class="text-highlighted mb-1 font-semibold">{{ group.title }}</h3>
-		<div class="divide-default divide-y">
+		<h3 v-if="!group.fold" class="text-highlighted mb-1 font-semibold">{{ group.title }}</h3>
+		<component :is="group.fold ? 'details' : 'div'" class="divide-default divide-y">
+			<summary
+				v-if="group.fold"
+				class="text-highlighted focus-visible:outline-primary cursor-pointer rounded py-2 font-semibold"
+			>
+				{{ group.title }} <span class="text-muted ms-1 text-xs font-normal">{{ group.rows.length }}</span>
+				<span v-if="group.providers" class="text-muted mt-1 block text-sm font-normal">{{
+					group.providers
+				}}</span>
+			</summary>
 			<details
 				v-for="(item, index) in group.rows"
 				:key="item.type + item.name + index"
@@ -106,7 +115,7 @@
 					/>
 				</div>
 			</details>
-		</div>
+		</component>
 	</section>
 	<p v-if="plan.omittedFindings || plan.omittedChecks" class="text-muted text-xs">
 		<span v-if="plan.omittedFindings">{{ plan.omittedFindings }} more findings. </span>
@@ -146,6 +155,15 @@ const expanded = (item) =>
 	!props.plan.tools.length && !props.plan.records.length && props.plan.checks.length === 1 && !!item.answers
 const groups = computed(() => {
 	const { tools, findings, checks } = props.plan
+	const grouped = tools.includes('zone') || tools.includes('email')
+	const selectors = findings.filter(
+		(item) => grouped && item.values.length && !needsReview(item) && item.name.includes('._domainkey.')
+	)
+	const providers = new Map()
+	for (const row of selectors) {
+		const provider = row.title === 'DKIM selector' ? 'Other' : row.title.replace(' · DKIM', '')
+		providers.set(provider, (providers.get(provider) || 0) + 1)
+	}
 	const warnings = [...findings, ...checks]
 		.filter(needsReview)
 		.sort((a, b) => Number(a.level === 'unknown') - Number(b.level === 'unknown'))
@@ -153,9 +171,15 @@ const groups = computed(() => {
 		{ title: 'Needs review', rows: warnings },
 		{
 			title: tools.includes('email') ? 'Email DNS' : 'Zone findings',
-			rows: findings.filter((item) => !needsReview(item))
+			rows: findings.filter((item) => !needsReview(item) && !selectors.includes(item))
 		},
-		{ title: 'Resolver answers', rows: checks.filter((item) => !needsReview(item)) }
+		{
+			title: 'DKIM selectors',
+			rows: selectors,
+			fold: true,
+			providers: [...providers].map(([name, count]) => name + ' (' + count + ')').join(' · ')
+		},
+		{ title: 'Resolver answers', rows: checks.filter((item) => !needsReview(item)), fold: grouped }
 	].filter((group) => group.rows.length)
 })
 </script>

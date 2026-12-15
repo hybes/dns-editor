@@ -3,6 +3,15 @@ import OpenAI from 'openai'
 import { editableTypes, normalizeRecordName } from './dnsEditor'
 
 const invalid = (message) => createError({ statusCode: 400, message })
+export function checkDnsInput(input) {
+	if (
+		/-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_ -]?(?:key|token)|password|secret)\s*[:=]|\b(?:sk-(?:proj-|svcacct-)?|cfat_|ghp_)[a-z0-9_-]{16,}|\bBearer\s+\S{12,}/i.test(
+			input
+		)
+	)
+		throw invalid('Remove passwords, tokens and private keys before checking DNS.')
+}
+
 const clean = (value) => value?.trim().replace(/^`([^`]+)`$/, '$1')
 const typePattern = /^(A|AAAA|CNAME|TXT|MX)$/i
 
@@ -32,6 +41,16 @@ function pastedRecord(line) {
 	if (simple && !/^(record|for|at|is|to|value|name)$/i.test(simple[2]))
 		return withPriority({ type: simple[1], name: simple[2], content: clean(simple[3]) })
 	return null
+}
+
+export function parseDnsRows(input) {
+	const rows = input
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean)
+	const records = rows.map(pastedRecord).filter(Boolean)
+	if (records.length > 100) throw invalid('Check up to 100 records at a time.')
+	return { rows, records }
 }
 
 function withPriority(record) {
@@ -132,21 +151,9 @@ export async function readDnsTask(body, zone, config) {
 	const input = typeof body.input === 'string' ? body.input.trim() : ''
 	if (mode !== 'instructions' || !input || input.length > 20000)
 		throw invalid('Enter a DNS question or up to 20,000 characters of instructions.')
-	if (
-		/-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_ -]?(?:key|token)|password|secret)\s*[:=]|\bBearer\s+\S{12,}/i.test(
-			input
-		)
-	)
-		throw invalid('Remove passwords, tokens and private keys before checking DNS.')
-	const rows = input
-		.split(/\r?\n/)
-		.map((line) => line.trim())
-		.filter(Boolean)
-	for (const line of rows) {
-		const row = pastedRecord(line)
-		if (row) proposed.push(row)
-	}
-	if (proposed.length > 100) throw invalid('Check up to 100 records at a time.')
+	checkDnsInput(input)
+	const { rows, records } = parseDnsRows(input)
+	proposed.push(...records)
 	if (proposed.length) {
 		const prose = rows.filter((line) => !pastedRecord(line) && !/^(?:[|\s:-]+$|\|?\s*type\s*\||```)/i.test(line))
 		if (prose.some((line) => /\b(email|mail|workspace|dkim|spf|dmarc|ses)\b/i.test(line))) tools.add('email')

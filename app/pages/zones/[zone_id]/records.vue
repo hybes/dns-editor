@@ -1495,9 +1495,15 @@ const moreItems = computed(() => {
 			}
 		)
 	}
+	if (aiAvailable.value)
+		actions.push({
+			label: 'Ask AI about DNS',
+			icon: 'i-lucide-message-circle',
+			onSelect: () => openChecker('chat')
+		})
 	actions.push(
 		{
-			label: aiAvailable.value ? 'AI editor' : 'Check instructions',
+			label: 'Check instructions',
 			icon: 'i-lucide-clipboard-paste',
 			onSelect: () => openChecker('instructions')
 		},

@@ -5,15 +5,23 @@
 		:description="zoneName || 'DNS records'"
 		:dismissible="!applying"
 		:close="!applying"
-		:ui="{ content: 'sm:max-w-2xl', body: 'min-w-0', footer: 'flex-wrap justify-end gap-2' }"
+		:ui="{
+			content: 'sm:max-w-2xl',
+			body: mode === 'chat' ? 'min-h-0 min-w-0 flex flex-col' : 'min-w-0',
+			footer: 'flex-wrap justify-end gap-2'
+		}"
 	>
 		<template #body>
-			<div ref="panel" class="grid min-w-0 grid-cols-1 gap-4 text-sm">
+			<div
+				ref="panel"
+				class="min-w-0 gap-4 text-sm"
+				:class="mode === 'chat' ? 'flex min-h-0 flex-col' : 'grid grid-cols-1'"
+			>
 				<div role="group" aria-label="Check type" class="bg-elevated flex gap-0.5 rounded-lg p-1">
 					<UButton
 						v-for="tab in tabs"
 						:key="tab.id"
-						class="min-h-10 grow justify-center px-1 max-sm:text-xs"
+						class="min-h-10 grow justify-center px-0.5 max-sm:text-xs"
 						:variant="mode === tab.id ? 'solid' : 'ghost'"
 						:color="mode === tab.id ? 'primary' : 'neutral'"
 						:aria-pressed="mode === tab.id"
@@ -23,16 +31,22 @@
 					/>
 				</div>
 
+				<DnsAssistant
+					v-if="aiAvailable && open"
+					v-show="mode === 'chat'"
+					ref="assistant"
+					:active="mode === 'chat'"
+					:zone-id="zoneId"
+					:zone-name="zoneName"
+					@target="target($event, true)"
+					@compare="comparePaste"
+				/>
 				<form
 					v-if="mode === 'instructions' || mode === 'record'"
 					class="grid grid-cols-1 gap-3"
 					@submit.prevent="check()"
 				>
-					<UFormField
-						v-if="mode === 'instructions'"
-						:label="aiAvailable ? 'Question or provider instructions' : 'Provider instructions'"
-						name="instructions"
-					>
+					<UFormField v-if="mode === 'instructions'" label="Provider instructions" name="instructions">
 						<UTextarea
 							v-model="input"
 							:rows="3"
@@ -41,11 +55,7 @@
 							:maxlength="20000"
 							class="w-full"
 							:disabled="applying"
-							:placeholder="
-								aiAvailable
-									? 'Check my email DNS, or paste records to compare…'
-									: 'TXT  @  &quot;value&quot;'
-							"
+							placeholder='TXT  @  "value"'
 						/>
 					</UFormField>
 					<template v-else>
@@ -131,6 +141,17 @@
 						>
 						<UBadge v-if="!canEdit" color="neutral" variant="subtle">Read only</UBadge>
 						<span v-if="attention" class="text-warning">{{ attention }} to review</span>
+						<UButton
+							v-if="aiAvailable && mode !== 'instructions'"
+							class="sm:ms-auto"
+							color="primary"
+							variant="subtle"
+							size="sm"
+							icon="i-lucide-message-circle"
+							:disabled="busy"
+							:label="mode === 'record' ? 'Ask AI about this record' : 'Ask AI for suggestions'"
+							@click="askAboutResults"
+						/>
 					</div>
 					<UAlert
 						v-if="plan.warnings.length"
@@ -250,7 +271,8 @@ const tabs = computed(() => [
 	{ id: 'zone', label: 'Zone' },
 	{ id: 'email', label: 'Email' },
 	{ id: 'record', label: 'Record' },
-	{ id: 'instructions', label: props.aiAvailable ? 'AI editor' : 'Instructions' }
+	{ id: 'instructions', label: props.aiAvailable ? 'Paste' : 'Instructions' },
+	...(props.aiAvailable ? [{ id: 'chat', label: 'Ask AI' }] : [])
 ])
 const placeholders = {
 	TXT: 'TXT value',
@@ -270,6 +292,22 @@ const { call } = useCfApi()
 const zoneRecords = useZoneRecords(() => props.zoneId)
 const recordPath = (id) => `/zones/${props.zoneId}/records/${id}`
 const panel = ref(null)
+const assistant = ref(null)
+function askAboutResults() {
+	const text =
+		mode.value === 'record'
+			? 'Check ' + record.value.type + ' at ' + record.value.name + '. What should I do about this record?'
+			: mode.value === 'email'
+				? 'Review my email DNS. What should I improve and what should I leave alone?'
+				: 'Review this zone. What should I improve first, and why?'
+	switchMode('chat')
+	nextTick(() => assistant.value?.ask(text))
+}
+function comparePaste(message) {
+	switchMode('instructions')
+	input.value = message
+	check()
+}
 const mode = ref('zone')
 const input = ref('')
 const blank = () => ({ type: 'TXT', name: '@', content: '', priority: '' })
@@ -323,6 +361,7 @@ function switchMode(next) {
 	if (mode.value === next && (checking.value || plan.value)) return
 	clear()
 	mode.value = next
+	nextTick(() => panel.value?.scrollIntoView({ block: 'start' }))
 	if (next === 'zone' || next === 'email') check()
 }
 function target(row, run = false) {
