@@ -15,14 +15,17 @@ export default defineEventHandler(async (event) => {
 
 		const result = await cfCommand({ apiKey: body.apiKey, command: 'dns records export', zone: zoneId })
 
-		if (!result.success || typeof result.result?.text !== 'string') {
+		// A BIND file is UTF-8 even when Cloudflare labels it as a binary download.
+		const { text, base64 } = result.result || {}
+		const zoneFile = typeof base64 === 'string' ? Buffer.from(base64, 'base64').toString('utf8') : text
+		if (!result.success || typeof zoneFile !== 'string') {
 			throw createError({
 				statusCode: 502,
 				message: result.errors?.[0]?.message || 'Cloudflare didn’t return the zone file'
 			})
 		}
 
-		return { success: true, result: { zoneFile: result.result.text } }
+		return { success: true, result: { zoneFile } }
 	} catch (error) {
 		if (error?.statusCode) throw error
 		throw createError({
