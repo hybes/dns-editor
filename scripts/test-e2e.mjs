@@ -904,6 +904,79 @@ try {
 			dnsToolRequest.tools.length === 1
 	)
 	check('AI failure offers manual checking without a review', !(await inspect({ input: 'outage' })).review)
+	// A separate account and address, so these don't use up the owner's checks or the sign-ups allowed.
+	const adder = client()
+	await adder(
+		'auth/signup',
+		{ username: 'paula', password: 'adder password 12', capToken: capToken() },
+		{ 'x-forwarded-for': '192.0.2.77' }
+	)
+	await call(adder, 'connections/add', { token: OWNER_TOKEN })
+	const pasteReply = (input) => call(adder, 'ai_dns_editor/plan', { currZone: Z1, mode: 'paste', input })
+	const paste = async (input) => (await pasteReply(input)).json?.result
+	const intro =
+		'No DMARC record\nGmail and Yahoo require DMARC from bulk senders. This record only reports and changes nothing about delivery.\n\n'
+	const stacked = intro + 'TXT\nName\n\n_dmarc.news.example.com\nValue\n\n"v=DMARC1; p=none"\n'
+	const beforePaste = dnsToolRequest
+	const dmarc = await paste(stacked)
+	check(
+		'a pasted dashboard record is ready to add, without wider mail findings or the AI',
+		dmarc.review?.id &&
+			dmarc.records.length === 1 &&
+			dmarc.records[0].type === 'TXT' &&
+			dmarc.records[0].displayName === '_dmarc.news' &&
+			dmarc.records[0].content === 'v=DMARC1; p=none' &&
+			dmarc.records[0].action === 'create' &&
+			!dmarc.warnings.length &&
+			!dmarc.findings.length &&
+			!dmarc.tools.length &&
+			dnsToolRequest === beforePaste,
+		JSON.stringify(dmarc).slice(0, 300)
+	)
+	const several = await paste(
+		'Type: MX\nHost: send\nValue: feedback.example.net\nPriority: 10\nTTL: 3600\n\nType\nCNAME\nName\nCopy\ntrack\nPoints to\nlinks.example.net\nCopy'
+	)
+	check(
+		'several stacked records keep their own priority and TTL, and copy buttons are ignored',
+		several.records.map((r) => [r.type, r.displayName, r.priority, r.content, r.ttl].join(' ')).join() ===
+			'MX send 10 feedback.example.net 3600,CNAME track  links.example.net 1' && dnsToolRequest === beforePaste,
+		JSON.stringify(several.records).slice(0, 300)
+	)
+	check(
+		'pasted types that can’t be added are named',
+		(await paste('TXT @ verify-me\nSRV _sip._tcp 10 5 5060 sip.example.net')).warnings[0]?.startsWith('SRV and CAA')
+	)
+	const freeform = await paste('Please review TXT at @ with provider-code and check A other.test. 192.0.2.1')
+	check(
+		'free text goes to the AI and only quoted records come back',
+		dnsToolRequest !== beforePaste &&
+			dnsToolRequest.messages[0].content.startsWith('Extract every DNS record') &&
+			freeform.records.map((r) => r.content).join() === 'provider-code' &&
+			!freeform.tools.length &&
+			freeform.review?.id
+	)
+	for (const [gap, label] of [
+		['\n', 'over two lines'],
+		['\n\n', 'across a blank line']
+	]) {
+		const beforeWrapped = dnsToolRequest
+		check(
+			'a value wrapped ' + label + ' is never cut short',
+			!(await paste('TXT\nName\nlong._domainkey\nValue\nv=DKIM1; p=Zm9v' + gap + 'YmFy')).records.length &&
+				dnsToolRequest !== beforeWrapped
+		)
+	}
+	const zeroMx = await paste('MX\nName\nzero\nValue\n0 mail.example.net')
+	check(
+		'a stacked MX can have priority 0',
+		zeroMx.records[0]?.priority === 0 && zeroMx.records[0].content === 'mail.example.net',
+		JSON.stringify(zeroMx.records).slice(0, 200)
+	)
+	const unread = await pasteReply('outage')
+	check(
+		'an AI outage on a paste says to try again and hides provider details',
+		unread.status === 503 && unread.text.includes('Try again') && !unread.text.includes('private provider error')
+	)
 	check(
 		'raw writes and unknown selections refused',
 		(await applyReview(draft, ['0'], { changes: draft.records })).status === 400 &&
@@ -955,6 +1028,18 @@ try {
 			failed.json.result.results[0].success &&
 			!failed.json.result.results[1].success &&
 			!failed.json.result.results[1].uncertain
+	)
+	const pasted = await call(adder, 'ai_dns_editor/apply', {
+		currZone: Z1,
+		reviewId: (await paste(stacked)).review?.id,
+		keys: ['0']
+	})
+	check(
+		'a pasted record is added to the zone',
+		pasted.json?.result?.created === 1 &&
+			checkRows.at(-1).name === '_dmarc.news.example.com' &&
+			(await paste(stacked)).records[0].action === 'exists',
+		pasted.text.slice(0, 200)
 	)
 	const firstPage = Array.from({ length: 500 }, (_, i) => rr('A', 'a' + i, '192.0.2.1'))
 	recordsReply = (res, url) =>
@@ -1523,6 +1608,10 @@ try {
 		pasteChat.json?.result?.canCompare &&
 			!pasteChat.json.result.review &&
 			assistantRequests.at(-1).input.some((item) => item.output?.includes('not configured'))
+	)
+	check(
+		'view-only access can’t get a review from a paste',
+		!(await call(mate, 'ai_dns_editor/plan', { currZone: Z1, mode: 'paste', input: table })).json?.result?.review
 	)
 	const readonly = await call(mate, 'ai_dns_editor/plan', { currZone: Z1, input: table })
 	check(

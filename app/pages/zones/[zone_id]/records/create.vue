@@ -5,10 +5,27 @@
 			:title="zoneName ? `Add record to ${zoneName}` : 'Add record'"
 			:dismissible="!saving"
 			:close="!saving"
-			:ui="{ content: 'sm:max-w-xl', wrapper: 'min-w-0 flex-1 pe-8', footer: 'flex-col items-stretch gap-3' }"
+			:ui="{
+				content: 'sm:max-w-xl',
+				wrapper: 'min-w-0 flex-1 pe-2',
+				title: 'wrap-anywhere',
+				footer: 'flex-col items-stretch gap-3'
+			}"
 			@update:open="onOpenChange"
 			@after:leave="returnToList"
 		>
+			<template #actions>
+				<UButton
+					label="Paste records"
+					icon="i-lucide-clipboard-paste"
+					color="neutral"
+					variant="outline"
+					class="me-8 shrink-0 self-start"
+					:disabled="saving"
+					@click="requestPaste"
+				/>
+			</template>
+
 			<template #body>
 				<DnsRecordForm
 					ref="form"
@@ -45,6 +62,9 @@ import { useEventListener } from '@vueuse/core'
 
 const FORM_ID = 'record-create-form'
 
+// The records page owns the paste dialog, which opens once this panel has closed.
+const emit = defineEmits(['pasteRecords'])
+
 const route = useRoute()
 const router = useRouter()
 const zoneId = computed(() => String(route.params.zone_id || ''))
@@ -69,6 +89,7 @@ const dirty = ref(false)
 const saving = ref(false)
 const saveError = ref('')
 let leaving = false
+let pasteNext = false
 
 // The records table's type filter doubles as the starting type when exactly one is selected.
 const defaultType = computed(() => {
@@ -95,6 +116,12 @@ const requestClose = async () => {
 	if (await confirmDiscard()) close()
 }
 
+const requestPaste = async () => {
+	if (saving.value || !(await confirmDiscard())) return
+	pasteNext = true
+	close()
+}
+
 const onOpenChange = (value) => {
 	if (!value) requestClose()
 }
@@ -102,6 +129,7 @@ const onOpenChange = (value) => {
 // Runs once the closing animation finishes. Going back when the panel was opened from the
 // list keeps Back from reopening it; otherwise replace, keeping the table's filters.
 const returnToList = () => {
+	if (pasteNext) emit('pasteRecords')
 	const listPath = `/zones/${zoneId.value}/records`
 	const back = window.history.state?.back
 	if (typeof back === 'string' && back.split('?')[0] === listPath) router.back()

@@ -1,7 +1,7 @@
 <template>
 	<UModal
 		v-model:open="open"
-		title="Check DNS"
+		:title="pasteOnly ? 'Paste records' : 'Check DNS'"
 		:description="zoneName || 'DNS records'"
 		:dismissible="!applying"
 		:close="!applying"
@@ -10,6 +10,7 @@
 			body: mode === 'chat' ? 'min-h-0 min-w-0 flex flex-col' : 'min-w-0',
 			footer: 'flex-wrap justify-end gap-2'
 		}"
+		@after:enter="pasteOnly && inputField?.textareaRef?.focus()"
 	>
 		<template #body>
 			<div
@@ -17,7 +18,12 @@
 				class="min-w-0 gap-4 text-sm"
 				:class="mode === 'chat' ? 'flex min-h-0 flex-col' : 'grid grid-cols-1'"
 			>
-				<div role="group" aria-label="Check type" class="bg-elevated flex gap-0.5 rounded-lg p-1">
+				<div
+					v-if="!pasteOnly"
+					role="group"
+					aria-label="Check type"
+					class="bg-elevated flex gap-0.5 rounded-lg p-1"
+				>
 					<UButton
 						v-for="tab in tabs"
 						:key="tab.id"
@@ -32,7 +38,7 @@
 				</div>
 
 				<DnsAssistant
-					v-if="aiAvailable && open"
+					v-if="aiAvailable && open && !pasteOnly"
 					v-show="mode === 'chat'"
 					ref="assistant"
 					:active="mode === 'chat'"
@@ -41,21 +47,24 @@
 					@target="target($event, true)"
 					@compare="comparePaste"
 				/>
-				<form
-					v-if="mode === 'instructions' || mode === 'record'"
-					class="grid grid-cols-1 gap-3"
-					@submit.prevent="check()"
-				>
-					<UFormField v-if="mode === 'instructions'" label="Provider instructions" name="instructions">
+				<form v-if="textMode || mode === 'record'" class="grid grid-cols-1 gap-3" @submit.prevent="check()">
+					<UFormField
+						v-if="textMode"
+						:label="pasting ? 'DNS records or instructions' : 'Provider instructions'"
+						name="instructions"
+					>
 						<UTextarea
+							ref="inputField"
 							v-model="input"
-							:rows="3"
+							:rows="pasteOnly && !plan ? 8 : 3"
 							autoresize
-							:maxrows="6"
+							:maxrows="pasteOnly && !plan ? 12 : 6"
 							:maxlength="20000"
 							class="w-full"
 							:disabled="applying"
 							placeholder='TXT  @  "value"'
+							:spellcheck="false"
+							@input="onInput"
 						/>
 					</UFormField>
 					<template v-else>
@@ -134,7 +143,11 @@
 					<UProgress aria-label="Checking DNS" size="xs" />
 				</div>
 				<template v-if="plan">
-					<div role="status" class="text-muted flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+					<div
+						v-if="!pasteOnly"
+						role="status"
+						class="text-muted flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+					>
 						<span
 							>{{ plural(plan.recordCount, 'record') }} {{ plan.partial ? 'loaded' : 'in Cloudflare' }} ·
 							{{ new Date(plan.checkedAt).toLocaleTimeString('en-GB') }}</span
@@ -142,7 +155,7 @@
 						<UBadge v-if="!canEdit" color="neutral" variant="subtle">Read only</UBadge>
 						<span v-if="attention" class="text-warning">{{ attention }} to review</span>
 						<UButton
-							v-if="aiAvailable && mode !== 'instructions'"
+							v-if="aiAvailable && !textMode"
 							class="sm:ms-auto"
 							color="primary"
 							variant="subtle"
@@ -162,7 +175,7 @@
 					<section v-if="plan.records.length" aria-labelledby="comparison">
 						<div class="flex items-center justify-between gap-2">
 							<h3 id="comparison" class="text-highlighted font-semibold">
-								{{ review ? 'Proposed changes' : 'Record comparison' }}
+								{{ pasteOnly ? 'Records' : review ? 'Proposed changes' : 'Record comparison' }}
 							</h3>
 							<UButton
 								v-if="review && selectable.length > 1"
@@ -188,7 +201,7 @@
 								<div class="min-w-0 grow space-y-1">
 									<div class="flex flex-wrap items-center gap-2">
 										<UBadge :color="actions[row.action].color" variant="subtle">{{
-											actions[row.action].label
+											pasting && row.action === 'create' ? 'New' : actions[row.action].label
 										}}</UBadge>
 										<span class="font-mono text-xs font-semibold break-all"
 											>{{ row.type }} {{ row.displayName }}</span
@@ -211,7 +224,12 @@
 									<p class="font-mono text-xs break-all whitespace-pre-wrap">
 										{{ row.priority === null ? '' : row.priority + ' ' }}{{ row.content }}
 									</p>
-									<p v-if="row.action !== 'exists'" class="text-muted text-xs">{{ row.reason }}</p>
+									<p
+										v-if="row.action !== 'exists' && !(pasting && row.action === 'create')"
+										class="text-muted text-xs"
+									>
+										{{ row.reason }}
+									</p>
 									<UButton
 										v-if="row.action === 'conflict' && row.existingRecordId"
 										color="neutral"
@@ -225,6 +243,7 @@
 						</ul>
 					</section>
 					<DnsCheckResults
+						v-if="!pasteOnly"
 						:plan="plan"
 						:zone-id="zoneId"
 						:can-edit="canEdit"
@@ -248,7 +267,7 @@
 			<UButton color="neutral" variant="ghost" label="Close" :disabled="applying" @click="open = false" />
 			<UButton
 				v-if="review"
-				:label="selected.length ? 'Apply ' + plural(selected.length, 'change') : 'Apply selected'"
+				:label="applyLabel"
 				:disabled="!selected.length || busy"
 				:loading="applying"
 				@click="apply"
@@ -267,11 +286,15 @@ const props = defineProps({
 	canEdit: Boolean
 })
 const open = defineModel('open', { type: Boolean, default: false })
+// Editors paste to add records. Read-only access can still compare a paste with the zone.
+const textTab = computed(() => (props.canEdit ? 'paste' : 'instructions'))
+// Opened from Paste records, rather than from the tab inside Check DNS.
+const pasteOnly = computed(() => props.initial.mode === 'paste')
 const tabs = computed(() => [
 	{ id: 'zone', label: 'Zone' },
 	{ id: 'email', label: 'Email' },
 	{ id: 'record', label: 'Record' },
-	{ id: 'instructions', label: props.aiAvailable ? 'Paste' : 'Instructions' },
+	{ id: textTab.value, label: 'Paste' },
 	...(props.aiAvailable ? [{ id: 'chat', label: 'Ask AI' }] : [])
 ])
 const placeholders = {
@@ -289,10 +312,12 @@ const actions = {
 	unknown: { color: 'neutral', label: 'Unconfirmed' }
 }
 const { call } = useCfApi()
+const notify = useNotify()
 const zoneRecords = useZoneRecords(() => props.zoneId)
 const recordPath = (id) => `/zones/${props.zoneId}/records/${id}`
 const panel = ref(null)
 const assistant = ref(null)
+const inputField = ref(null)
 function askAboutResults() {
 	const text =
 		mode.value === 'record'
@@ -304,11 +329,13 @@ function askAboutResults() {
 	nextTick(() => assistant.value?.ask(text))
 }
 function comparePaste(message) {
-	switchMode('instructions')
+	switchMode(textTab.value)
 	input.value = message
 	check()
 }
 const mode = ref('zone')
+const pasting = computed(() => mode.value === 'paste')
+const textMode = computed(() => pasting.value || mode.value === 'instructions')
 const input = ref('')
 const blank = () => ({ type: 'TXT', name: '@', content: '', priority: '' })
 const record = ref(blank())
@@ -321,12 +348,18 @@ const applying = ref(false)
 const expired = ref(false)
 const busy = computed(() => checking.value || applying.value)
 const ready = computed(() =>
-	mode.value === 'instructions' ? input.value.trim() : mode.value !== 'record' || record.value.name.trim()
+	textMode.value ? input.value.trim() : mode.value !== 'record' || record.value.name.trim()
 )
 const review = computed(() => props.canEdit && !expired.value && selectable.value.length && plan.value?.review)
 const selectable = computed(() =>
 	(plan.value?.records || []).filter((r) => ['create', 'update'].includes(r.action)).map((r) => r.key)
 )
+const applyLabel = computed(() => {
+	const count = selected.value.length
+	const adding = plan.value.records.every((r) => r.action !== 'update' || !selected.value.includes(r.key))
+	if (!count) return adding && pasting.value ? 'Add selected' : 'Apply selected'
+	return adding && pasting.value ? 'Add ' + plural(count, 'record') : 'Apply ' + plural(count, 'change')
+})
 const attention = computed(
 	() =>
 		[...plan.value.findings, ...plan.value.checks].filter((r) => r.level === 'warning' || r.level === 'unknown')
@@ -385,6 +418,15 @@ function target(row, run = false) {
 	})
 }
 
+// Read a paste straight away. Without a record type in it the text may be an accidental
+// paste, so it waits for the button rather than going to the server.
+function onInput(event) {
+	if (!pasting.value || event.inputType !== 'insertFromPaste') return
+	nextTick(() => {
+		if (/\b(?:A|AAAA|CNAME|TXT|MX)\b/.test(input.value)) check()
+	})
+}
+
 async function check(compare) {
 	if (!open.value || checking.value || !ready.value) return
 	const previous = outcomes.value
@@ -400,8 +442,8 @@ async function check(compare) {
 		? { mode: 'compare', records: compare }
 		: mode.value === 'record'
 			? { mode: 'record', ...record.value }
-			: mode.value === 'instructions'
-				? { mode: 'instructions', input: input.value }
+			: textMode.value
+				? { mode: mode.value, input: input.value }
 				: { mode: mode.value }
 	try {
 		const response = await call('ai_dns_editor/plan', { currZone: props.zoneId, ...params })
@@ -420,6 +462,9 @@ async function check(compare) {
 				}
 			}
 		plan.value = result
+		// Pasted additions start selected. Replacing an existing target stays a deliberate choice.
+		if (pasting.value && !compare && result.review)
+			selected.value = result.records.filter((r) => r.action === 'create').map((r) => r.key)
 		if (plan.value.review)
 			expiry = setTimeout(
 				() => {
@@ -458,6 +503,13 @@ async function apply() {
 	}
 	zoneRecords.refresh()
 	if (id !== revision) return
+	if (pasteOnly.value && results?.length && results.every((r) => r.success)) {
+		notify.success(
+			`${results.some((r) => r.action === 'update') ? 'Applied' : 'Added'} ${plural(results.length, 'record')}`
+		)
+		open.value = false
+		return
+	}
 	panel.value?.scrollIntoView({ block: 'start' })
 	outcomes.value = (results || []).map((result) => ({
 		...result,
