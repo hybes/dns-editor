@@ -108,7 +108,7 @@ const redirectLimit = {
 	code: 20217,
 	reason: "'zone' is not a valid value for kind because exceeded maximum number of zone rulesets for phase http_request_dynamic_redirect",
 	message:
-		'This zone already has a redirect ruleset. Use rulesets entrypoint get to find its ID, then rulesets rules create to add a redirect.',
+		'This zone already has a redirect ruleset. On the Rules page, select Refresh rules. In Console, use rulesets entrypoint get to find its ID, then rulesets rules create to add a redirect.',
 	logRefusal: true
 }
 

@@ -1047,6 +1047,17 @@ try {
 			appStderr.length === redirectWarnings &&
 			appStdout.slice(redirectInfo).includes('400 (20217)')
 	)
+	const entrypointInfo = appStdout.length
+	const entrypoint = await call(owner, 'create_entrypoint', { currZone: Z1, phase: redirect.body.phase })
+	await settle()
+	check(
+		'a stale Rules page prompts a refresh and records the refusal at info',
+		entrypoint.json?.success === false &&
+			entrypoint.json.errors[0]?.message.includes('Refresh rules') &&
+			seen.length === beforeRedirect + 2 &&
+			appStderr.length === redirectWarnings &&
+			appStdout.slice(entrypointInfo).includes('400 (20217)')
+	)
 	for (const errors of [
 		[limit, { code: 7003, message: 'private-canary' }],
 		[{ ...limit, message: 'private-canary' }]
