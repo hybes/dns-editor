@@ -1034,6 +1034,7 @@ try {
 	await settle()
 	const beforeRedirect = seen.length
 	const redirectWarnings = appStderr.length
+	const redirectInfo = appStdout.length
 	const refused = await call(owner, 'cf/run', redirect)
 	await settle()
 	check(
@@ -1043,7 +1044,8 @@ try {
 			refused.json.errors[0].message.includes('rulesets rules create') &&
 			seen.length === beforeRedirect + 1 &&
 			seen.at(-1).method === 'POST' &&
-			appStderr.length === redirectWarnings
+			appStderr.length === redirectWarnings &&
+			appStdout.slice(redirectInfo).includes('400 (20217)')
 	)
 	for (const errors of [
 		[limit, { code: 7003, message: 'private-canary' }],

@@ -108,7 +108,8 @@ const redirectLimit = {
 	code: 20217,
 	reason: "'zone' is not a valid value for kind because exceeded maximum number of zone rulesets for phase http_request_dynamic_redirect",
 	message:
-		'This zone already has a redirect ruleset. Use rulesets entrypoint get to find its ID, then rulesets rules create to add a redirect.'
+		'This zone already has a redirect ruleset. Use rulesets entrypoint get to find its ID, then rulesets rules create to add a redirect.',
+	logRefusal: true
 }
 
 // Warns about Cloudflare answers that mean something degraded: a 5xx, rate limiting, a body
