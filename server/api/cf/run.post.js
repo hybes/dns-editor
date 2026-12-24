@@ -2,7 +2,7 @@ import * as Sentry from '@sentry/nuxt'
 import { createError } from 'h3'
 import { readJsonBody } from '../../utils/readJsonBody'
 import { buildCfRequest, describeCfRequest, requireCfCommand, sendCfRequest } from '../../utils/cfCommand'
-import { describeCfErrors, invalidateCfCache } from '../../utils/cfFetch'
+import { describeCfErrors, invalidateCfCache, isRedirectRulesetCreate } from '../../utils/cfFetch'
 import { forgetRenewals } from '../../utils/renewals'
 import { userConnections } from '../../utils/connections'
 import { MISSING_PERMISSION_CODES } from '#shared/utils/cloudflare'
@@ -30,6 +30,19 @@ const LOOKUPS = new Map([
 	['registrar registrations check', registrar],
 	['registrar registrations search', registrar],
 	['registrar registrations list', { ...registrar, validResult: Array.isArray }],
+	[
+		'builds limits get',
+		{
+			// Paid accounts can omit both build-minute fields.
+			validResult: isObject,
+			statuses: [403],
+			code: 10000,
+			reason: 'Authentication error',
+			message:
+				'Check that this connection has Workers CI Read, Workers CI Write or Workers Metadata Read-Only for this account.',
+			logRefusal: true
+		}
+	],
 	[
 		'billing usage get-account-usage-v2',
 		{
@@ -122,14 +135,15 @@ export default defineEventHandler(async (event) => {
 				outcome: 'success'
 			})
 		} else if (!response?.success) {
-			// cfFetch reports unexpected lookup failures once, after any retry.
-			const write = lookup ? log.info : log.warn
+			// cfFetch reports unexpected failures for these requests. Keep just the audit here.
+			const reported = lookup || isRedirectRulesetCreate(request)
+			const write = reported ? log.info : log.warn
 			write('console', logText`${command.command}: ${lookup ? 'lookup failed' : 'Cloudflare refused it'}`, {
 				...outcome,
 				outcome: 'refused',
-				cfErrors: lookup ? undefined : describeCfErrors(response),
+				cfErrors: reported ? undefined : describeCfErrors(response),
 				cfErrorCodes:
-					lookup && Array.isArray(response?.errors)
+					reported && Array.isArray(response?.errors)
 						? response.errors.map((error) => error?.code).filter(Number.isInteger)
 						: undefined
 			})
