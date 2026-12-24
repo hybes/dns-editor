@@ -61,6 +61,7 @@ let failSetupDeletion = false
 let registrarGroup = 'Registrar Domains Admin'
 let ideasRequest
 let lookupReplies = []
+let rulesetErrors = []
 const buckets = new Set([BUCKET, 'shop-demo-com'])
 const permissionGroups = [
 	...[
@@ -350,6 +351,8 @@ const cloudflare = createServer((req, res) => {
 		}
 
 		if (path === `/zones/${Z1}/dns_records/batch`) return ok(res, requestBody)
+		if (path === `/zones/${Z1}/rulesets` && req.method === 'POST')
+			return send(res, 400, { success: false, errors: rulesetErrors, result: null })
 		if (path === `/zones/${Z1}/rulesets`) return token === MADE_TOKEN ? ok(res, []) : refuse(res)
 		if (path === '/graphql') {
 			const query = requestBody.query || ''
@@ -1017,7 +1020,102 @@ try {
 		)
 	}
 	check('AI generation never calls Cloudflare or purchases a domain', seen.length === beforeIdeas)
+	const redirect = {
+		command: 'rulesets create',
+		zone: Z1,
+		body: { kind: 'zone', phase: 'http_request_dynamic_redirect', name: 'default', rules: [{ action: 'redirect' }] }
+	}
+	const limit = {
+		code: 20217,
+		message:
+			"'zone' is not a valid value for kind because exceeded maximum number of zone rulesets for phase http_request_dynamic_redirect"
+	}
+	rulesetErrors = [limit]
+	await settle()
+	const beforeRedirect = seen.length
+	const redirectWarnings = appStderr.length
+	const redirectInfo = appStdout.length
+	const refused = await call(owner, 'cf/run', redirect)
+	await settle()
+	check(
+		'a second redirect ruleset points to the existing one without retrying or writing a rule',
+		refused.json?.success === false &&
+			refused.json.errors[0]?.code === 20217 &&
+			refused.json.errors[0].message.includes('rulesets rules create') &&
+			seen.length === beforeRedirect + 1 &&
+			seen.at(-1).method === 'POST' &&
+			appStderr.length === redirectWarnings &&
+			appStdout.slice(redirectInfo).includes('400 (20217)')
+	)
+	const entrypointInfo = appStdout.length
+	const entrypoint = await call(owner, 'create_entrypoint', { currZone: Z1, phase: redirect.body.phase })
+	await settle()
+	check(
+		'a stale Rules page prompts a refresh and records the refusal at info',
+		entrypoint.json?.success === false &&
+			entrypoint.json.errors[0]?.message.includes('Refresh rules') &&
+			seen.length === beforeRedirect + 2 &&
+			appStderr.length === redirectWarnings &&
+			appStdout.slice(entrypointInfo).includes('400 (20217)')
+	)
+	for (const errors of [
+		[limit, { code: 7003, message: 'private-canary' }],
+		[{ ...limit, message: 'private-canary' }]
+	]) {
+		rulesetErrors = errors
+		const warnings = appStderr.length
+		const { json } = await call(owner, 'cf/run', redirect)
+		await settle()
+		const lines = appStderr.slice(warnings).trim().split('\n')
+		check(
+			'unexpected redirect failures retain their errors and warn once without the response text',
+			json?.success === false &&
+				json.errors.at(-1)?.message === 'private-canary' &&
+				lines.length === 1 &&
+				lines[0].includes('400 (20217') &&
+				!lines[0].includes('private-canary')
+		)
+	}
 	const denied = { code: 10000, message: 'Authentication error' }
+	const builds = { command: 'builds limits get', account: ACCOUNT }
+	const buildWarnings = appStderr.length
+	const buildInfo = appStdout.length
+	const beforeBuilds = seen.length
+	lookupReplies = [{ status: 403, errors: [denied] }]
+	const noBuildAccess = await call(owner, 'cf/run', builds)
+	await settle()
+	check(
+		'build limits explain missing account access with status and code at info',
+		noBuildAccess.json?.success === false &&
+			noBuildAccess.json.errors[0].message.includes('Workers CI Read') &&
+			seen.length === beforeBuilds + 1 &&
+			appStderr.length === buildWarnings &&
+			appStdout.slice(buildInfo).includes('403 (10000)')
+	)
+	lookupReplies = [
+		{ status: 503, errors: [denied] },
+		{ status: 200, payload: { success: true, result: {} } }
+	]
+	const recovered = await call(owner, 'cf/run', builds)
+	await settle()
+	check(
+		'build limits retry once and accept an account with no build-minute fields',
+		recovered.json?.success &&
+			recovered.json.request.readOnly &&
+			seen.length === beforeBuilds + 3 &&
+			appStderr.length === buildWarnings
+	)
+	lookupReplies = [{ status: 403, errors: [{ code: 7003, message: 'private-canary' }] }]
+	const failedBuild = await call(owner, 'cf/run', builds)
+	await settle()
+	const buildLines = appStderr.slice(buildWarnings).trim().split('\n')
+	check(
+		'an unknown build refusal warns once with the status and code only',
+		failedBuild.json?.success === false &&
+			buildLines.length === 1 &&
+			buildLines[0].includes('/builds/account/limits failed 403 (7003)') &&
+			!buildLines[0].includes('private-canary')
+	)
 	const billingDenied = { code: 1171, message: 'billable-usage.api.resource.insufficient_permissions' }
 	const availability = { command: 'registrar registrations check', body: { domains: ['example.com'] } }
 	const lookups = [

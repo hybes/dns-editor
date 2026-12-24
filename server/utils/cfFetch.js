@@ -96,34 +96,50 @@ export const describeCfErrors = (data) =>
 
 const pathOnly = (url) => String(url).split('?')[0]
 
+export const isRedirectRulesetCreate = ({ method, path, body }) =>
+	method === 'POST' &&
+	/^\/zones\/[^/]+\/rulesets$/.test(path) &&
+	body?.kind === 'zone' &&
+	body.phase === 'http_request_dynamic_redirect'
+
+// A second entry point is refused even when the existing ruleset has room for more rules.
+const redirectLimit = {
+	statuses: [400],
+	code: 20217,
+	reason: "'zone' is not a valid value for kind because exceeded maximum number of zone rulesets for phase http_request_dynamic_redirect",
+	message:
+		'This zone already has a redirect ruleset. On the Rules page, select Refresh rules. In Console, use rulesets entrypoint get to find its ID, then rulesets rules create to add a redirect.',
+	logRefusal: true
+}
+
 // Warns about Cloudflare answers that mean something degraded: a 5xx, rate limiting, a body
 // that isn't JSON, or a write that Cloudflare refused. Failed reads are usually a missing
 // permission the pages already explain. For Console lookups we recognise those explicitly.
-function noteResponse({ method, url, response, data, started, lookup, invalid }) {
+function noteResponse({ method, url, response, data, started, policy, invalid }) {
 	const status = response.status
 	// Some deletes answer 204 with no body at all, which is still a success. A 200 whose body
 	// isn't JSON (an HTML error page from a proxy, say) is worth a warning.
-	if (!lookup && !data && response.ok && (status === 204 || response.headers.get('content-length') === '0')) return
-	const reportFailure = lookup
+	if (!policy && !data && response.ok && (status === 204 || response.headers.get('content-length') === '0')) return
+	const reportFailure = policy
 		? invalid || !response.ok || data?.success !== true
 		: method !== 'GET' && method !== 'HEAD' && (!response.ok || data?.success === false)
 	if (status < 500 && status !== 429 && data && !reportFailure) return
 	const path = pathOnly(url)
 	const codes = (Array.isArray(data?.errors) ? data.errors : []).map((item) => item?.code).filter(Boolean)
-	const errors = lookup ? codes.filter(Number.isInteger).join(', ') : describeCfErrors(data)
+	const errors = policy ? codes.filter(Number.isInteger).join(', ') : describeCfErrors(data)
 	const facts = {
 		method,
 		path,
-		url: lookup ? path : url,
+		url: policy ? path : url,
 		'http.status_code': status,
 		durationMs: msSince(started),
 		cfRay: response.headers.get('cf-ray') || undefined,
 		cfErrors: errors || undefined,
-		cfErrorCodes: lookup ? codes.filter(Number.isInteger) : codes
+		cfErrorCodes: policy ? codes.filter(Number.isInteger) : codes
 	}
 	let what = 'failed'
 	if (status === 429) what = 'rate limited'
-	else if (invalid && response.ok) what = 'returned an invalid lookup response'
+	else if (invalid && response.ok) what = 'returned an invalid response'
 	else if (!data) what = 'answered without JSON'
 	const line = logText`${method} ${path} ${what} ${status}${errors ? logText` (${errors})` : ''}`
 	// Cloudflare failing or limiting us is theirs; the page shows its message.
@@ -202,10 +218,10 @@ function retryDelay(header) {
 	return Math.max(250, ms)
 }
 
-function invalidLookup(data, lookup) {
+function invalidEnvelope(data, policy) {
 	if (data?.success === true) {
 		return (
-			!lookup.validResult(data.result) ||
+			(policy.validResult && !policy.validResult(data.result)) ||
 			(data.errors !== undefined && (!Array.isArray(data.errors) || data.errors.length > 0))
 		)
 	}
@@ -226,7 +242,7 @@ function invalidLookup(data, lookup) {
 // endpoints that take another format (SCIM, KV values). `headers` are the extra request
 // headers some commands set, such as Prefer.
 const performRequest = async (request, canRetry = Boolean(request.lookup)) => {
-	const { token, method, url, headers, body, rawBody, contentType, timeout, lookup } = request
+	const { token, method, url, headers, body, rawBody, contentType, timeout, lookup, policy } = request
 	const started = performance.now()
 	const raw = rawBody !== undefined
 	// A command can set the content type itself, such as an R2 object's (`--content-type`).
@@ -257,7 +273,7 @@ const performRequest = async (request, canRetry = Boolean(request.lookup)) => {
 	if (failed) return failed
 
 	const data = lookup ? lookupData : await readJson(response, timeout)
-	const invalid = lookup && response && invalidLookup(data, lookup)
+	const invalid = policy && response && invalidEnvelope(data, policy)
 	// Only the selected read-only commands may be replayed. Honour a longer Retry-After
 	// by returning the failure instead of holding the page open.
 	if (canRetry && (retry || response.status >= 500 || (response.ok && invalid) || response.status === 429)) {
@@ -268,21 +284,29 @@ const performRequest = async (request, canRetry = Boolean(request.lookup)) => {
 		}
 	}
 	if (
-		lookup &&
+		policy &&
 		!invalid &&
-		lookup.statuses.includes(response.status) &&
+		policy.statuses.includes(response.status) &&
 		data.success === false &&
 		data.errors.every(
-			(error) => error?.code === lookup.code && error.message === lookup.reason && !error.error_chain?.length
+			(error) => error.code === policy.code && error.message === policy.reason && !error.error_chain?.length
 		)
 	) {
-		return { ...data, errors: data.errors.map((error) => ({ ...error, message: lookup.message })) }
+		if (policy.logRefusal) {
+			log.info('cloudflare', logText`${method} ${pathOnly(url)} refused ${response.status} (${policy.code})`, {
+				'http.status_code': response.status,
+				cfErrorCodes: [policy.code]
+			})
+		}
+		return { ...data, errors: data.errors.map((error) => ({ ...error, message: policy.message })) }
 	}
-	noteResponse({ method, url, response, data, started, lookup, invalid })
+	noteResponse({ method, url, response, data, started, policy, invalid })
 	if (lookup && (response.status >= 500 || response.status === 429)) {
 		return errorEnvelope('Cloudflare couldn’t complete the lookup. Try again later.')
 	}
 	if (invalid) {
+		if (!lookup)
+			return errorEnvelope('Cloudflare didn’t confirm the change. Check the ruleset before trying again.')
 		return errorEnvelope('Cloudflare didn’t return a valid answer. Try again.')
 	}
 
@@ -489,6 +513,7 @@ export async function cfFetch({
 		cacheTtl,
 		fresh,
 		lookup,
+		policy: isRedirectRulesetCreate({ method: upperMethod, path, body }) ? redirectLimit : lookup,
 		timeout
 	})
 }

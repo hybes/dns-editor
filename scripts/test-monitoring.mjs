@@ -638,6 +638,22 @@ test('Registrar search text stays out of fetch spans and breadcrumbs', () => {
 	}
 })
 
+test('an incomplete redirect response warns once without repeating the write', async (t) => {
+	const { cfFetch } = await import('../server/utils/cfFetch.js')
+	const warnings = t.mock.method(log, 'warn', () => {})
+	const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ errors: [] }))
+	const result = await cfFetch({
+		apiKey: 'fixture',
+		method: 'POST',
+		path: '/zones/fixture/rulesets',
+		body: { kind: 'zone', phase: 'http_request_dynamic_redirect' }
+	})
+	assert.equal(fetch.mock.callCount(), 1)
+	assert.equal(warnings.mock.callCount(), 1)
+	assert.equal(result.success, false)
+	assert.match(result.errors[0].message, /Check the ruleset/)
+})
+
 test('a stalled rate limit response still honours Retry-After', async (t) => {
 	const { cfFetch } = await import('../server/utils/cfFetch.js')
 	const outage = t.mock.method(log, 'outage', () => {})
