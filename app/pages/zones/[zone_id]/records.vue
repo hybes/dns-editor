@@ -56,6 +56,14 @@
 						@click="openChecker('zone')"
 					/>
 					<UButton
+						v-if="canEdit && pasteInToolbar"
+						icon="i-lucide-clipboard-paste"
+						label="Paste records"
+						color="neutral"
+						variant="outline"
+						@click="openChecker('paste')"
+					/>
+					<UButton
 						v-if="canEdit"
 						icon="i-lucide-plus"
 						:label="isMobile ? 'Add' : 'Add record'"
@@ -681,7 +689,7 @@
 			<RecordScanSlideover v-model:open="scanOpen" :zone-id="zoneId" :zone-name="zoneName" />
 
 			<!-- The record create/edit panel opens over the table, which stays mounted. -->
-			<NuxtPage />
+			<NuxtPage @paste-records="openChecker('paste')" />
 		</template>
 	</UDashboardPanel>
 </template>
@@ -1031,6 +1039,13 @@ const emptyState = computed(() => {
 		actions: [
 			{ label: 'Add record', icon: 'i-lucide-plus', to: createLink.value },
 			{
+				label: 'Paste records',
+				icon: 'i-lucide-clipboard-paste',
+				color: 'neutral',
+				variant: 'outline',
+				onClick: () => openChecker('paste')
+			},
+			{
 				label: 'Scan for records',
 				icon: 'i-lucide-scan-search',
 				color: 'neutral',
@@ -1067,6 +1082,8 @@ const isMobile = useBreakpoints(breakpointsTailwind).smaller('sm')
 const toolbar = useTemplateRef('toolbar')
 const { width: toolbarWidth } = useElementSize(toolbar)
 const compact = computed(() => (toolbarWidth.value ? toolbarWidth.value < 780 : isMobile.value))
+// Below this the button moves to the More menu, so the zone name keeps its space.
+const pasteInToolbar = computed(() => toolbarWidth.value >= 900)
 const hiddenColumns = useLocalStorage(STORAGE_KEYS.recordsHiddenColumns, [])
 const isHidden = (id) => Array.isArray(hiddenColumns.value) && hiddenColumns.value.includes(id)
 
@@ -1501,14 +1518,19 @@ const moreItems = computed(() => {
 			icon: 'i-lucide-message-circle',
 			onSelect: () => openChecker('chat')
 		})
-	actions.push(
-		{
+	if (!canEdit.value)
+		actions.push({
 			label: 'Check instructions',
 			icon: 'i-lucide-clipboard-paste',
 			onSelect: () => openChecker('instructions')
-		},
-		{ label: 'Check email DNS', icon: 'i-lucide-mail-check', onSelect: () => openChecker('email') }
-	)
+		})
+	else if (!pasteInToolbar.value)
+		actions.push({
+			label: 'Paste records',
+			icon: 'i-lucide-clipboard-paste',
+			onSelect: () => openChecker('paste')
+		})
+	actions.push({ label: 'Check email DNS', icon: 'i-lucide-mail-check', onSelect: () => openChecker('email') })
 	if (canEdit.value) {
 		actions.push(
 			{ label: 'Import zone file', icon: 'i-lucide-upload', onSelect: openImport },
