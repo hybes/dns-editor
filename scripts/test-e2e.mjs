@@ -955,11 +955,22 @@ try {
 			!freeform.tools.length &&
 			freeform.review?.id
 	)
-	const beforeWrapped = dnsToolRequest
+	for (const [gap, label] of [
+		['\n', 'over two lines'],
+		['\n\n', 'across a blank line']
+	]) {
+		const beforeWrapped = dnsToolRequest
+		check(
+			'a value wrapped ' + label + ' is never cut short',
+			!(await paste('TXT\nName\nlong._domainkey\nValue\nv=DKIM1; p=Zm9v' + gap + 'YmFy')).records.length &&
+				dnsToolRequest !== beforeWrapped
+		)
+	}
+	const zeroMx = await paste('MX\nName\nzero\nValue\n0 mail.example.net')
 	check(
-		'a value wrapped over two lines is never cut short',
-		!(await paste('TXT\nName\nlong._domainkey\nValue\nv=DKIM1; p=Zm9v\nYmFy')).records.length &&
-			dnsToolRequest !== beforeWrapped
+		'a stacked MX can have priority 0',
+		zeroMx.records[0]?.priority === 0 && zeroMx.records[0].content === 'mail.example.net',
+		JSON.stringify(zeroMx.records).slice(0, 200)
 	)
 	const unread = await pasteReply('outage')
 	check(

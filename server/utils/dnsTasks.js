@@ -61,7 +61,9 @@ function stackedRecords(input) {
 	let last = ''
 	for (const raw of input.split(/\r?\n/)) {
 		const line = raw.trim()
-		if (/^(?:copy|copied)?$/i.test(line)) {
+		// A blank line doesn't end a value: what follows may be the rest of a long key.
+		if (!line) continue
+		if (/^(?:copy|copied)$/i.test(line)) {
 			last = ''
 			continue
 		}
@@ -91,7 +93,8 @@ function stackedRecords(input) {
 	const complete = records.map(({ ttl, ...record }) =>
 		withPriority({ ...record, content: record.content ?? '', ttl: /^\d+$/.test(ttl) ? Number(ttl) : 1 })
 	)
-	if (complete.some((row) => !row.name || !row.content || (row.type === 'MX' && !row.priority))) return none
+	if (complete.some((row) => !row.name || !row.content || (row.type === 'MX' && (row.priority ?? '') === '')))
+		return none
 	return { records: complete, prose }
 }
 
