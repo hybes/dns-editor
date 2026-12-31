@@ -7,13 +7,17 @@
 FROM node:24.22.1-slim AS build
 WORKDIR /app
 
-# Copy source first so the `nuxt prepare` postinstall has nuxt.config + app present.
-COPY . .
+# Keep dependency install scripts in the cached layer. Only the app's
+# postinstall needs nuxt.config and the source tree.
+COPY package.json package-lock.json ./
+RUN npm pkg delete scripts.postinstall && npm ci
 
-# Install exactly what the lockfile resolves, including the platform-specific
-# optional native packages selected by npm, and build the Nitro server output.
+# Restore the original package.json before running its postinstall.
+COPY . .
+RUN npm run postinstall
+
 ARG SENTRY_AUTH_TOKEN
-RUN npm ci && npm run build
+RUN npm run build
 
 # ---- Runtime stage ----
 # Only the self-contained .output bundle is needed at runtime — no node_modules.
